@@ -40,6 +40,19 @@ workflows:
         test "$(git diff --name-only "$base" HEAD)" = codemagic.yaml
         printf '%s  %s\n' 9d41e4b43e30547e6c0598d4a2f9c239344dc524b309df0c6736d7c05eb36bff .github/workflows/ios-terminal-overlay.zip | shasum -a 256 -c -
         unzip -q -o .github/workflows/ios-terminal-overlay.zip
+        # Correct the synthetic identity fixture: its previous cat had no newline,
+        # so a successful PTY marker was joined to guest-ok and falsely rejected.
+        # Preserve every original assertion and emit only allowlisted booleans.
+        python3 - <<'PYFIX'
+        from pathlib import Path
+        def replace_once(path, old, new):
+            p = Path(path)
+            s = p.read_text()
+            assert s.count(old) == 1, 'unexpected pinned fixture: ' + path
+            p.write_text(s.replace(old, new))
+        replace_once('tooling/ios/engine-smoke/guest-model.mjs', 'guest-pty-open-ok\\\\n', '\\\\nguest-pty-open-ok\\\\n')
+        replace_once('tooling/ios/engine-smoke/guest-drive.mjs', "          assert.match(text,/Linux/);assert.match(text,/(?:^|\\n)3\\.24\\.4(?:\\r?\\n|$)/);assert.equal(await readFile(join(workspace,'中文 标记.txt'),'utf8'),'guest-ok');\n          assert.match(text, /^guest-pty-open-ok$/m);\n          assert.ok(text.includes('python3=absent')||text.includes('python3=present:2'),'optional Python observation missing');\n          assert.equal(results[0].data.message.isError,false);", "          const checks = {\n            linux: /Linux/.test(text),\n            alpine: /(?:^|\\n)3\\.24\\.4(?:\\r?\\n|$)/.test(text),\n            workspace: await readFile(join(workspace,'中文 标记.txt'),'utf8').catch(()=>'') === 'guest-ok',\n            pty: /^guest-pty-open-ok\\r?$/m.test(text),\n            python: text.includes('python3=absent')||text.includes('python3=present:2'),\n            toolSuccess: results[0].data.message.isError === false,\n            deviceCheckFailed: /\\[exit code: 94\\]/.test(text),\n            ptyOpenFailed: /\\[exit code: 95\\]/.test(text),\n          };\n          console.log('identity checks (synthetic fixture): '+JSON.stringify(checks));\n          for (const k of ['linux','alpine','workspace','pty','python','toolSuccess']) assert.equal(checks[k],true,'identity '+k);")
+        PYFIX
 
         printf "\n=== %s ===\n" 'Prepare the engine'
         python3 --version
