@@ -35,7 +35,9 @@ workflows:
         if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
           git fetch --depth=1 origin "$base"
         fi
-        git checkout --detach "$base"
+        # Keep the loaded configuration present for the independent final check.
+        # Only this build configuration may differ from the pinned repair commit.
+        test "$(git diff --name-only "$base" HEAD)" = codemagic.yaml
         printf '%s  %s\n' 9d41e4b43e30547e6c0598d4a2f9c239344dc524b309df0c6736d7c05eb36bff .github/workflows/ios-terminal-overlay.zip | shasum -a 256 -c -
         unzip -q -o .github/workflows/ios-terminal-overlay.zip
 
@@ -110,7 +112,7 @@ workflows:
         status=0
         "$node" tooling/ios/engine-smoke/drive.mjs --simulator "$udid" --smoke "$RUNNER_TEMP/smoke"             --frameworks "$RUNNER_TEMP/sim" --runtime "$RUNNER_TEMP/tree/files" --work "$RUNNER_TEMP/smoke-work"             --ws "$RUNNER_TEMP/tree/files" || status=$?
         "$node" tooling/ios/engine-smoke/annotate.mjs "$RUNNER_TEMP/smoke-work"
-        exit "$status"
+        if [ "$status" -ne 0 ]; then exit "$status"; fi
 
         printf "\n=== %s ===\n" 'Run real guest tools through the simulator approval chain'
         mkdir -p "$RUNNER_TEMP/guest-archive"
@@ -158,7 +160,20 @@ workflows:
 
         cp "$RUNNER_TEMP/DSH-Go-unsigned.ipa" "$output/DSH-Go-unsigned.ipa"
         unzip -tq "$output/DSH-Go-unsigned.ipa"
-        shasum -a 256 "$output/DSH-Go-unsigned.ipa" > "$output/sha256.txt"
+        (cd "$output" && shasum -a 256 DSH-Go-unsigned.ipa > sha256.txt)
+    - name: Require real terminal test and a valid IPA
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+        cd "${CM_BUILD_DIR:?Missing Codemagic checkout}/.codemagic-output"
+        test -s DSH-Go-unsigned.ipa
+        test -s sha256.txt
+        test -s guest-smoke-work-guest-report.json
+        python3 -c 'import json; r=json.load(open("guest-smoke-work-guest-report.json")); assert r["status"] == "PASS" and r["terminal"] == "PASS" and r["stage"] == "complete" and r["approvals"] == 15, r'
+        shasum -a 256 -c sha256.txt
+        unzip -tq DSH-Go-unsigned.ipa
+        python3 -c 'import zipfile; z=zipfile.ZipFile("DSH-Go-unsigned.ipa"); assert "Payload/Runner.app/Runner" in z.namelist(), "Missing iOS executable"'
+        printf '%s\n' 'Verified interactive PTY and unsigned IPA' 
     artifacts:
     - .codemagic-output/DSH-Go-unsigned.ipa
     - .codemagic-output/sha256.txt
