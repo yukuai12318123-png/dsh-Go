@@ -53,6 +53,95 @@ workflows:
         replace_once('tooling/ios/engine-smoke/guest-model.mjs', 'guest-pty-open-ok\\\\n', '\\\\nguest-pty-open-ok\\\\n')
         replace_once('tooling/ios/engine-smoke/guest-drive.mjs', "          assert.match(text,/Linux/);assert.match(text,/(?:^|\\n)3\\.24\\.4(?:\\r?\\n|$)/);assert.equal(await readFile(join(workspace,'中文 标记.txt'),'utf8'),'guest-ok');\n          assert.match(text, /^guest-pty-open-ok$/m);\n          assert.ok(text.includes('python3=absent')||text.includes('python3=present:2'),'optional Python observation missing');\n          assert.equal(results[0].data.message.isError,false);", "          const checks = {\n            linux: /Linux/.test(text),\n            alpine: /(?:^|\\n)3\\.24\\.4(?:\\r?\\n|$)/.test(text),\n            workspace: await readFile(join(workspace,'中文 标记.txt'),'utf8').catch(()=>'') === 'guest-ok',\n            pty: /^guest-pty-open-ok\\r?$/m.test(text),\n            python: text.includes('python3=absent')||text.includes('python3=present:2'),\n            toolSuccess: results[0].data.message.isError === false,\n            deviceCheckFailed: /\\[exit code: 94\\]/.test(text),\n            ptyOpenFailed: /\\[exit code: 95\\]/.test(text),\n          };\n          console.log('identity checks (synthetic fixture): '+JSON.stringify(checks));\n          for (const k of ['linux','alpine','workspace','pty','python','toolSuccess']) assert.equal(checks[k],true,'identity '+k);")
         PYFIX
+        # Simulator-only native phase/errno traces; no production device logging.
+        python3 - <<'PYTRACE'
+        from pathlib import Path
+        def replace_once(path, old, new):
+            p = Path(path)
+            s = p.read_text()
+            assert s.count(old) == 1, 'unexpected pinned fixture: ' + path + ': ' + old[:70]
+            p.write_text(s.replace(old, new))
+        base = 'runtime/ios/guest/native/'
+        p = base+'guest_backend.c'
+        replace_once(p, '#include <unistd.h>', '''#include <unistd.h>
+        #include <stdio.h>
+        #ifdef __APPLE__
+        #include <TargetConditionals.h>
+        #endif
+        #if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+        #define GUEST_TRACE(stage, err) do { if ((err) != 0) fprintf(stderr, "DSH_GUEST_TRACE %s %d\\n", stage, (int)(err)); } while (0)
+        #else
+        #define GUEST_TRACE(stage, err) ((void)0)
+        #endif''')
+        for old, stage in [
+            ('if (!e) e = host_error(mount_root(&fakefs, data));','mount-root'),
+            ('if (!e) e = host_error(become_first_process());','first-process'),
+            ('if (!e) e = prepare_devices();','devices'),
+            ('if (!e) e = host_error(do_mount(&procfs, "proc", "/proc", "", 0));','mount-proc'),
+            ('if (!e) e = host_error(do_mount(&devptsfs, "devpts", "/dev/pts", "", 0));','mount-devpts'),
+            ('if (!e) e = dsh_job_threads_install(threads);','threads'),
+            ('e = dsh_dns_sync();','dns'),
+            ('if (!e) e = root_readonly(!root_writable);','root-mode'),
+            ('if (!e) e = host_error(become_new_init_child());','new-task'),
+            ('if (!e) e = host_error(do_execve(request->argv[0], request->argc, args, env));','exec'),
+            ('if (!e) e = host_error(dsh_job_install_stdio(task, &io));','install-stdio'),
+            ('e = host_error(task_start(task));','task-start'),
+        ]:
+            if old.startswith('if (!e) e = '):
+                expr = old.removeprefix('if (!e) e = ').removesuffix(';')
+                new = 'if (!e) { e = '+expr+'; GUEST_TRACE("'+stage+'", e); }'
+            else:
+                new = old+' GUEST_TRACE("'+stage+'", e);'
+            replace_once(p, old, new)
+        for old, stage in [
+            ('if (!workspace) e = errno;', 'workspace'),
+            ('if (!temporary) e = errno;', 'temporary'),
+            ('e = host_error(dsh_bound_mount("/workspace", workspace, 0, 0));', 'bind-workspace'),
+            ('e = host_error(dsh_bound_mount("/tmp", temporary, 0, 0));', 'bind-temp'),
+            ('if (IS_ERR(cwd)) e = host_error(PTR_ERR(cwd));','cwd'),
+            ('e = dsh_job_stdio_new(&io, 0, 0);','stdio'),
+        ]:
+            new = ('if (IS_ERR(cwd)) { e = host_error(PTR_ERR(cwd)); GUEST_TRACE("cwd", e); }'
+                   if stage == 'cwd' else old+' GUEST_TRACE("'+stage+'", e);')
+            replace_once(p, old, new)
+        p = base+'guest_addon.cc'
+        replace_once(p, '#include <cerrno>', '''#include <cerrno>
+        #include <cstdio>
+        #ifdef __APPLE__
+        #include <TargetConditionals.h>
+        #endif
+        #if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+        #define GUEST_TRACE(stage, err) do { if ((err) != 0) std::fprintf(stderr, "DSH_GUEST_TRACE %s %d\\n", stage, (int)(err)); } while (0)
+        #else
+        #define GUEST_TRACE(stage, err) ((void)0)
+        #endif''')
+        replace_once(p, 'error = stopped ? ECANCELED : dsh_guest_initialize(&options);', 'error = stopped ? ECANCELED : dsh_guest_initialize(&options); GUEST_TRACE("initialize", error);')
+        replace_once(p, 'napi_value fail(napi_env env, int error, const char *message) {', 'napi_value fail(napi_env env, int error, const char *message) { GUEST_TRACE("addon-reject", error);')
+        replace_once(p, 'const int clock_error = job->clock.acquire();', 'const int clock_error = job->clock.acquire(); GUEST_TRACE("activity-clock", clock_error);')
+        replace_once(p, 'job->clock.value.now_ms, job->clock.value.context);', 'job->clock.value.now_ms, job->clock.value.context); GUEST_TRACE("start", error);')
+        replace_once(p, 'error = dsh_guest_wait(native_id, 2000, &result);', 'error = dsh_guest_wait(native_id, 2000, &result); GUEST_TRACE("wait", error);')
+        p = 'tooling/ios/engine-smoke/guest-diagnostics.mjs'
+        replace_once(p, 'function stderrClass(line) {', '''function stderrClass(line) {
+          // Simulator-only fixed native labels and numeric errno. No paths or payloads.
+          const native = /(?:^|\\s)DSH_GUEST_TRACE (mount-root|first-process|devices|mount-proc|mount-devpts|threads|dns|root-mode|new-task|exec|install-stdio|task-start|workspace|temporary|bind-workspace|bind-temp|cwd|stdio|initialize|activity-clock|addon-reject|start|wait) ([0-9]{1,4})$/.exec(line);
+          if (native) return { category: 'guest-native-stage-error', stage: native[1], errno: Number(native[2]), textWithheld: true };''')
+        p = 'tooling/ios/engine-smoke/guest-drive.mjs'
+        replace_once(p, "          console.log('identity checks (synthetic fixture): '+JSON.stringify(checks));", '''          const diagnostic = {
+                    bytes: Buffer.byteLength(text),
+                    code: text.match(/\\b(?:ERR_IOS_GUEST_[A-Z_]+|IOS_GUEST_[A-Z_]+|EACCES|EPERM|ENOENT|ENOSYS|EIO|EBUSY|EINVAL|ESTALE|EROFS|EOWNERDEAD)\\b/)?.[0] ?? null,
+                    errno: Number(text.match(/errno (\\d{1,4})\\b/i)?.[1]) || null,
+                    exitCode: Number(text.match(/\\[exit code: (-?\\d{1,3})\\]/)?.[1] ?? -999),
+                    denied: /reject|denied|拒绝|未批准/i.test(text),
+                    clock: /activity clock/i.test(text),
+                    quarantine: /quarantin|faulted|not cleanly settled|resource exit|隔离/i.test(text),
+                    unavailable: /unavailable|不可用|未安装|安装状态/i.test(text),
+                    readOnly: /read.only|只读/i.test(text),
+                    pathDenied: /PATH_DENIED|outside this session|overlaps an execution mount/i.test(text),
+                    shellSyntax: /syntax error|unexpected token|parse error/i.test(text)
+                  };
+                  console.log('identity tool error (synthetic fixture): '+JSON.stringify(diagnostic));
+                  console.log('identity checks (synthetic fixture): '+JSON.stringify(checks));''')
+        PYTRACE
 
         printf "\n=== %s ===\n" 'Prepare the engine'
         python3 --version
