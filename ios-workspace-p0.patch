@@ -1,0 +1,1337 @@
+diff --git a/app/ios/Runner.xcodeproj/project.pbxproj b/app/ios/Runner.xcodeproj/project.pbxproj
+index b2c1e2a9b22b86946169e949521ccc3d2083089e..1b80a79838147d9776e89e623872ee249bc9cbfe 100644
+--- a/app/ios/Runner.xcodeproj/project.pbxproj
++++ b/app/ios/Runner.xcodeproj/project.pbxproj
+@@ -74,6 +74,7 @@
+ 		D5480000000000000000C025 /* UsageChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C024 /* UsageChannel.swift */; };
+ 		D5480000000000000000C027 /* LaunchChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C026 /* LaunchChannel.swift */; };
+ 		D5480000000000000000C029 /* NativeFilesChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C028 /* NativeFilesChannel.swift */; };
++		D5480000000000000000CF81 /* IOSWorkspaceFolders.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000CF80 /* IOSWorkspaceFolders.swift */; };
+ 		D5480000000000000000C02B /* NativeMediaChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C02A /* NativeMediaChannel.swift */; };
+ 		D5480000000000000000C02D /* IslandsChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C02C /* IslandsChannel.swift */; };
+ 		D5480000000000000000C011 /* EngineChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C010 /* EngineChannel.swift */; };
+@@ -246,6 +247,7 @@
+ 		D5480000000000000000C024 /* UsageChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageChannel.swift; sourceTree = "<group>"; };
+ 		D5480000000000000000C026 /* LaunchChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchChannel.swift; sourceTree = "<group>"; };
+ 		D5480000000000000000C028 /* NativeFilesChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeFilesChannel.swift; sourceTree = "<group>"; };
++		D5480000000000000000CF80 /* IOSWorkspaceFolders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSWorkspaceFolders.swift; sourceTree = "<group>"; };
+ 		D5480000000000000000C02A /* NativeMediaChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMediaChannel.swift; sourceTree = "<group>"; };
+ 		D5480000000000000000C02C /* IslandsChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IslandsChannel.swift; sourceTree = "<group>"; };
+ 		D5480000000000000000C010 /* EngineChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineChannel.swift; sourceTree = "<group>"; };
+@@ -500,6 +502,7 @@
+ 				D5480000000000000000C024 /* UsageChannel.swift */,
+ 				D5480000000000000000C026 /* LaunchChannel.swift */,
+ 				D5480000000000000000C028 /* NativeFilesChannel.swift */,
++				D5480000000000000000CF80 /* IOSWorkspaceFolders.swift */,
+ 				D5480000000000000000C02A /* NativeMediaChannel.swift */,
+ 				D5480000000000000000C02C /* IslandsChannel.swift */,
+ 				D5480000000000000000C010 /* EngineChannel.swift */,
+@@ -877,6 +880,7 @@
+ 				D5480000000000000000C025 /* UsageChannel.swift in Sources */,
+ 				D5480000000000000000C027 /* LaunchChannel.swift in Sources */,
+ 				D5480000000000000000C029 /* NativeFilesChannel.swift in Sources */,
++				D5480000000000000000CF81 /* IOSWorkspaceFolders.swift in Sources */,
+ 				D5480000000000000000C02B /* NativeMediaChannel.swift in Sources */,
+ 				D5480000000000000000C02D /* IslandsChannel.swift in Sources */,
+ 				D5480000000000000000C011 /* EngineChannel.swift in Sources */,
+diff --git a/app/ios/Runner/EngineChannel.swift b/app/ios/Runner/EngineChannel.swift
+index 8ab1965a9f0387423c64a6f179c82cf8fe3b95cd..481e39d45307dee270371a95f265e0e635c48637 100644
+--- a/app/ios/Runner/EngineChannel.swift
++++ b/app/ios/Runner/EngineChannel.swift
+@@ -77,7 +77,8 @@ private struct GuestStartupTemporary {
+ private final class NativeEngine {
+   private typealias Start = @convention(c) (
+     UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
+-    UnsafePointer<CChar>, UnsafePointer<CChar>, Int32, UnsafePointer<UnsafePointer<CChar>?>?, UnsafePointer<UnsafePointer<CChar>?>?,
++    UnsafePointer<CChar>, UnsafePointer<CChar>, Int32, UnsafePointer<UnsafePointer<CChar>?>?,
++    Int32, UnsafePointer<UnsafePointer<CChar>?>?, UnsafePointer<UnsafePointer<CChar>?>?,
+     UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+   ) -> Int32
+   private typealias GuestConfig = @convention(c) (Int32, UnsafePointer<CChar>) -> Int32
+@@ -114,7 +115,7 @@ private final class NativeEngine {
+       return unsafeBitCast(found, to: type)
+     }
+     guestConfig = try symbol("dsh_host_guest_config", as: GuestConfig.self)
+-    start = try symbol("dsh_host_start", as: Start.self)
++    start = try symbol("dsh_host_start_with_workspaces", as: Start.self)
+     stopEngine = try symbol("dsh_host_stop", as: Stop.self)
+     observeLifecycle = try symbol("dsh_host_set_lifecycle", as: ObserveLifecycle.self)
+     state = try symbol("dsh_host_state", as: Text.self)
+@@ -123,10 +124,13 @@ private final class NativeEngine {
+   }
+ 
+   func begin(runtime: String, guest: String, home: String, cache: String, linuxDirectory: String,
+-             workspace: String, env: [String: String]) throws {
+-    let keys = env.keys.map { strdup($0) }
+-    let values = env.keys.map { strdup(env[$0] ?? "") }
++             workspace: String, extraWorkspaces: [String], env: [String: String]) throws {
++    let names = Array(env.keys)
++    let keys = names.map { strdup($0) }
++    let values = names.map { strdup(env[$0] ?? "") }
++    let roots = extraWorkspaces.map { strdup($0) }
+     defer {
++      roots.forEach { Foundation.free($0) }
+       keys.forEach { Foundation.free($0) }
+       values.forEach { Foundation.free($0) }
+     }
+@@ -134,11 +138,15 @@ private final class NativeEngine {
+     var message: UnsafeMutablePointer<CChar>?
+     let keyPointers = keys.map { UnsafePointer<CChar>($0) }
+     let valuePointers = values.map { UnsafePointer<CChar>($0) }
+-    let result = keyPointers.withUnsafeBufferPointer { keyBuffer in
+-      valuePointers.withUnsafeBufferPointer { valueBuffer in
+-        start(
+-          runtime, guest, home, cache, frameworks, linuxDirectory, workspace, Int32(env.count), keyBuffer.baseAddress,
+-          valueBuffer.baseAddress, &code, &message)
++    let rootPointers = roots.map { UnsafePointer<CChar>($0) }
++    let result = rootPointers.withUnsafeBufferPointer { rootBuffer in
++      keyPointers.withUnsafeBufferPointer { keyBuffer in
++        valuePointers.withUnsafeBufferPointer { valueBuffer in
++          start(
++            runtime, guest, home, cache, frameworks, linuxDirectory, workspace, Int32(roots.count), rootBuffer.baseAddress,
++            Int32(env.count), keyBuffer.baseAddress,
++            valueBuffer.baseAddress, &code, &message)
++        }
+       }
+     }
+     if result != 0 {
+@@ -255,7 +263,7 @@ private enum IOSContainerPaths {
+       guard let working = config("working-directory")?["defaultDirectory"] as? String,
+         let sandbox = config("sandbox-policy")?["workspaceRoot"] as? String,
+         let subprocess = config("ohos-subprocess")?["workspaceRoots"] as? [String],
+-        subprocess.count == 1, working == sandbox, subprocess[0] == working,
++        !subprocess.isEmpty, working == sandbox, subprocess[0] == working,
+         working.hasSuffix("/root/workspace") else { return ([], [:]) }
+       let root = String(working.dropLast("/root/workspace".count))
+       return (valid(root) ? [root] : [], [:])
+@@ -537,6 +545,9 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+   private let filesDirectory: URL
+   private let guestRoot: URL
+   private let installer: RuntimeInstaller
++  private lazy var workspaceFolders = IOSWorkspaceFolders(support: filesDirectory)
++  private let workspaceFolderPicker = IOSWorkspaceFolderPicker()
++  private var pickingWorkspaceFolder = false
+   private lazy var skills = EngineSkills(guestRoot: guestRoot, queue: queue) { [weak self] generation, token in
+     guard let self else { return false }
+     let state = self.native?.currentState()
+@@ -769,6 +780,32 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+         case "getStatus":
+           collect()
+           reply(snapshot())
++        case "workspaceFolders":
++          reply(try workspaceFolders.list())
++        case "pickWorkspaceFolder":
++          try requireWorkspaceFoldersStopped()
++          guard !pickingWorkspaceFolder else { throw EngineFailure("ios_workspace_busy", "文件选择器已打开。") }
++          pickingWorkspaceFolder = true
++          DispatchQueue.main.async { [self] in
++            workspaceFolderPicker.pick { [self] url in
++              queue.async { [self] in
++                pickingWorkspaceFolder = false
++                guard let url else { reply(nil); return }
++                do {
++                  try requireWorkspaceFoldersStopped()
++                  try workspaceFolders.add(url)
++                  reply(nil)
++                } catch { reply(flutterError(error)) }
++              }
++            }
++          }
++        case "removeWorkspaceFolder":
++          try requireWorkspaceFoldersStopped()
++          guard let id = arguments["id"] as? String, UUID(uuidString: id) != nil else {
++            throw EngineFailure("ios_workspace_invalid", "工作区授权无效。")
++          }
++          try workspaceFolders.remove(id)
++          reply(nil)
+         case "install":
+           if arguments["dropKept"] as? Bool == true {
+             throw EngineFailure("ios_unsupported", "iOS 没有保留数据恢复事务。")
+@@ -954,7 +991,10 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+ 
+   private func lifecycleChanged() {
+     let error = lifecycle.failure
+-    if error != nil, error != lastLifecycleError { emit(["type": "notice", "text": EngineChannel.notice]) }
++    if let error, error != lastLifecycleError {
++      _ = appendLog("iOS lifecycle synchronization: " + error, stream: "system")
++      emit(["type": "notice", "text": EngineChannel.notice])
++    }
+     lastLifecycleError = error
+     emitStatus()
+     if error == nil, let acknowledged = lifecycle.status()["acknowledgedRevision"] as? Int {
+@@ -1108,6 +1148,14 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+     }
+   }
+ 
++  private func requireWorkspaceFoldersStopped() throws {
++    let phase = native?.currentState()["phase"] as? String ?? "idle"
++    guard pending == nil, queuedStart == nil, !["starting", "running", "stopping"].contains(phase) else {
++      throw EngineFailure("runtime_not_stopped", "请先停止本机引擎。")
++    }
++    workspaceFolders.release()
++  }
++
+   // MARK: Start and stop
+ 
+   private func start(env: [String: Any]?, phoneStorage: Bool, mode: String?, visualReplies: Bool) throws {
+@@ -1117,6 +1165,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+     if let mode, mode != "normal" {
+       throw EngineFailure("ios_unsupported", "iOS 宿主没有安全模式。")
+     }
++    guard !pickingWorkspaceFolder else { throw EngineFailure("ios_workspace_busy", "请先完成文件夹选择。") }
+     let environment = try validated(env)
+     let phase = native?.currentState()["phase"] as? String ?? "idle"
+     if phase == "starting" || phase == "running" || pending == "start" { return }
+@@ -1193,9 +1242,17 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+       linuxSnapshot["protectedPaths"] = protectedPaths
+       try native?.configureGuest(linuxSnapshot)
+       native?.updateLifecycle(foreground: lifecycle.foreground, continued: lifecycle.continued)
++      let extraWorkspaces: [String]
++      do {
++        extraWorkspaces = try workspaceFolders.activate()
++      } catch {
++        workspaceFolders.release()
++        extraWorkspaces = []
++        _ = appendLog("iOS workspace folders unavailable (ios_workspace_path).", stream: "system")
++      }
+       try native?.begin(
+         runtime: installer.root.path, guest: guestRoot.path, home: dshHome.path, cache: cache.path,
+-        linuxDirectory: linuxDirectory.path, workspace: workspace.path, env: launchEnvironment)
++        linuxDirectory: linuxDirectory.path, workspace: workspace.path, extraWorkspaces: extraWorkspaces, env: launchEnvironment)
+       // Native begin accepted an asynchronous start, not a successfully loaded
+       // JS owner. Keep a fallback ticket until this generation has fully joined.
+       if guestStartupTemporary != nil {
+@@ -1206,6 +1263,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+       startPolling()
+       startPhone()
+     } catch {
++      workspaceFolders.release()
+       if let temporary = pendingGuestTemporary,
+          case .retained(let reason) = temporary.beforeAcceptanceFailed() {
+         _ = appendLog("Linux 临时目录保留（\(reason)）。", stream: "system")
+@@ -1294,6 +1352,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+     let token = state["token"] as? String ?? ""
+     let baseUrl = state["baseUrl"] as? String ?? ""
+     finishGuestStartupTemporary(phase: phase)
++    if !["starting", "running", "stopping"].contains(phase) { workspaceFolders.release() }
+     let running = phase == "running" && !requestedStop
+     if phase != lastPhase || token != lastToken {
+       DispatchQueue.main.async { [self] in backgroundProtection.update(engineRunning: running) }
+diff --git a/app/lib/l10n/app_en.arb b/app/lib/l10n/app_en.arb
+index 67b893441103ad939add3de99876038d4611eab9..7b47efa537b8fe63a3e9e1cdd5c1185ca52fd9e6 100644
+--- a/app/lib/l10n/app_en.arb
++++ b/app/lib/l10n/app_en.arb
+@@ -5249,6 +5249,18 @@
+   "iosPetPipErrorOther": "Picture-in-picture stopped ({code})",
+   "iosPetPipChoosePetHint": "Pick one in pet settings",
+   "iosPetPipReopen": "Get picture-in-picture ready again",
++  "iosWorkspaceFoldersTitle": "Local storage and folder grants",
++  "iosWorkspaceFoldersShared": "Shared folder",
++  "iosWorkspaceFoldersSharedHint": "Files → On My iPhone → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "Grant access to an external folder",
++  "iosWorkspaceFoldersStartHint": "Start the engine to select these folders as workspaces.",
++  "iosWorkspaceFoldersStopHint": "Stop the engine to add or remove grants. Original files are not copied.",
++  "iosWorkspaceFoldersActive": "Granted · Available",
++  "iosWorkspaceFoldersPending": "Awaiting engine start",
++  "iosWorkspaceFoldersUnavailable": "Access unavailable · Stop the engine and grant again",
++  "iosWorkspaceFoldersRemoveHint": "Remove access to this folder? Original files will not be deleted.",
++  "iosWorkspaceFoldersError": "Folder operation failed. Check access and retry.",
++  "iosWorkspaceFoldersRevoke": "Revoke",
+   "launchScreenTitle": "Launch screen",
+   "launchDefault": "Default",
+   "launchCustom": "Custom",
+diff --git a/app/lib/l10n/app_es.arb b/app/lib/l10n/app_es.arb
+index ebdc7a0b1b88e9516217f3268d0a45d2281e37bc..5f6fee2e1a06ec8968358fb28eae19ef5f7186cb 100644
+--- a/app/lib/l10n/app_es.arb
++++ b/app/lib/l10n/app_es.arb
+@@ -5249,6 +5249,18 @@
+   "iosPetPipErrorOther": "Imagen en imagen se detuvo ({code})",
+   "iosPetPipChoosePetHint": "Elige una en la configuración de mascotas",
+   "iosPetPipReopen": "Volver a preparar imagen en imagen",
++  "iosWorkspaceFoldersTitle": "Almacenamiento local y permisos de carpeta",
++  "iosWorkspaceFoldersShared": "Carpeta compartida",
++  "iosWorkspaceFoldersSharedHint": "Archivos → En mi iPhone → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "Autorizar una carpeta externa",
++  "iosWorkspaceFoldersStartHint": "Inicia el motor para elegir estas carpetas como espacios de trabajo.",
++  "iosWorkspaceFoldersStopHint": "Detén el motor para añadir o quitar permisos. No se copian los archivos originales.",
++  "iosWorkspaceFoldersActive": "Autorizada · Disponible",
++  "iosWorkspaceFoldersPending": "Esperando el inicio del motor",
++  "iosWorkspaceFoldersUnavailable": "Sin acceso · Detén el motor y vuelve a autorizar",
++  "iosWorkspaceFoldersRemoveHint": "¿Quitar el acceso a esta carpeta? No se borrarán los archivos originales.",
++  "iosWorkspaceFoldersError": "Error de carpeta. Comprueba los permisos e inténtalo de nuevo.",
++  "iosWorkspaceFoldersRevoke": "Revocar",
+   "launchScreenTitle": "Pantalla de inicio",
+   "launchDefault": "Predeterminada",
+   "launchCustom": "Personalizada",
+diff --git a/app/lib/l10n/app_ja.arb b/app/lib/l10n/app_ja.arb
+index 72e1e0a47fcc0aa43c59f595072528e6ea721392..09ff5d7c670d70575bff58c2cb5200e7c7bb5c3d 100644
+--- a/app/lib/l10n/app_ja.arb
++++ b/app/lib/l10n/app_ja.arb
+@@ -5249,6 +5249,18 @@
+   "iosPetPipErrorOther": "ピクチャ・イン・ピクチャが停止しました（{code}）",
+   "iosPetPipChoosePetHint": "ペット設定から1体選んでください",
+   "iosPetPipReopen": "ピクチャ・イン・ピクチャを再準備",
++  "iosWorkspaceFoldersTitle": "ローカルストレージとフォルダ許可",
++  "iosWorkspaceFoldersShared": "共有フォルダ",
++  "iosWorkspaceFoldersSharedHint": "ファイル → このiPhone内 → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "外部フォルダへのアクセスを許可",
++  "iosWorkspaceFoldersStartHint": "エンジンを起動すると、これらのフォルダをワークスペースに選択できます。",
++  "iosWorkspaceFoldersStopHint": "許可の追加・解除にはエンジンの停止が必要です。元のファイルはコピーされません。",
++  "iosWorkspaceFoldersActive": "許可済み・利用可能",
++  "iosWorkspaceFoldersPending": "エンジンの起動待ち",
++  "iosWorkspaceFoldersUnavailable": "利用不可・停止後に再許可してください",
++  "iosWorkspaceFoldersRemoveHint": "このフォルダのアクセス許可を解除しますか？元のファイルは削除されません。",
++  "iosWorkspaceFoldersError": "フォルダ操作に失敗しました。アクセス権を確認して再試行してください。",
++  "iosWorkspaceFoldersRevoke": "許可を解除",
+   "launchScreenTitle": "起動画面",
+   "launchDefault": "デフォルト",
+   "launchCustom": "カスタム",
+diff --git a/app/lib/l10n/app_ko.arb b/app/lib/l10n/app_ko.arb
+index c14a44293f023eef0078f01a39e4212633a01689..cdad82e660c0e35c52fb4a137a4f3e5089ffc889 100644
+--- a/app/lib/l10n/app_ko.arb
++++ b/app/lib/l10n/app_ko.arb
+@@ -5249,6 +5249,18 @@
+   "iosPetPipErrorOther": "화면 속 화면이 중지되었어요({code})",
+   "iosPetPipChoosePetHint": "펫 설정에서 선택해 주세요",
+   "iosPetPipReopen": "화면 속 화면 다시 준비",
++  "iosWorkspaceFoldersTitle": "로컬 저장소 및 폴더 권한",
++  "iosWorkspaceFoldersShared": "공유 폴더",
++  "iosWorkspaceFoldersSharedHint": "파일 → 나의 iPhone → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "외부 폴더 접근 허용",
++  "iosWorkspaceFoldersStartHint": "엔진을 시작하면 이 폴더들을 작업공간으로 선택할 수 있습니다.",
++  "iosWorkspaceFoldersStopHint": "권한을 추가하거나 제거하려면 엔진을 중지하세요. 원본 파일은 복사되지 않습니다.",
++  "iosWorkspaceFoldersActive": "권한 있음 · 사용 가능",
++  "iosWorkspaceFoldersPending": "엔진 시작 대기 중",
++  "iosWorkspaceFoldersUnavailable": "접근 불가 · 엔진을 중지하고 다시 허용하세요",
++  "iosWorkspaceFoldersRemoveHint": "이 폴더의 접근 권한을 제거할까요? 원본 파일은 삭제되지 않습니다.",
++  "iosWorkspaceFoldersError": "폴더 작업 실패. 권한을 확인하고 다시 시도하세요.",
++  "iosWorkspaceFoldersRevoke": "권한 제거",
+   "launchScreenTitle": "시작 화면",
+   "launchDefault": "기본값",
+   "launchCustom": "사용자 지정",
+diff --git a/app/lib/l10n/app_ru.arb b/app/lib/l10n/app_ru.arb
+index 8dbf85cb4791161413c40e83356319ce3b042775..65d7955d75996fd7bd0283640d46644283079cc9 100644
+--- a/app/lib/l10n/app_ru.arb
++++ b/app/lib/l10n/app_ru.arb
+@@ -5249,6 +5249,18 @@
+   "iosPetPipErrorOther": "«Картинка в картинке» остановлена ({code})",
+   "iosPetPipChoosePetHint": "Выберите в настройках питомца",
+   "iosPetPipReopen": "Снова подготовить «Картинку в картинке»",
++  "iosWorkspaceFoldersTitle": "Локальное хранилище и доступ к папкам",
++  "iosWorkspaceFoldersShared": "Общая папка",
++  "iosWorkspaceFoldersSharedHint": "Файлы → На iPhone → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "Разрешить доступ к внешней папке",
++  "iosWorkspaceFoldersStartHint": "Запустите движок, чтобы выбрать эти папки как рабочие области.",
++  "iosWorkspaceFoldersStopHint": "Остановите движок, чтобы добавить или отозвать доступ. Исходные файлы не копируются.",
++  "iosWorkspaceFoldersActive": "Доступ разрешён",
++  "iosWorkspaceFoldersPending": "Ожидание запуска движка",
++  "iosWorkspaceFoldersUnavailable": "Нет доступа · Остановите движок и разрешите доступ снова",
++  "iosWorkspaceFoldersRemoveHint": "Отозвать доступ к папке? Исходные файлы не будут удалены.",
++  "iosWorkspaceFoldersError": "Ошибка операции с папкой. Проверьте доступ и повторите.",
++  "iosWorkspaceFoldersRevoke": "Отозвать",
+   "launchScreenTitle": "Экран запуска",
+   "launchDefault": "По умолчанию",
+   "launchCustom": "Свой",
+diff --git a/app/lib/l10n/app_zh.arb b/app/lib/l10n/app_zh.arb
+index 4f2a3de1ab332e9ab7a695fda6bd1897584da902..95abf5c4d518623192b27444ad2073edc761165f 100644
+--- a/app/lib/l10n/app_zh.arb
++++ b/app/lib/l10n/app_zh.arb
+@@ -10705,6 +10705,18 @@
+   },
+   "iosPetPipChoosePetHint": "在宠物设置里选一只",
+   "iosPetPipReopen": "重新准备画中画",
++  "iosWorkspaceFoldersTitle": "本机存储与授权文件夹",
++  "iosWorkspaceFoldersShared": "共享文件夹",
++  "iosWorkspaceFoldersSharedHint": "文件 App → 我的 iPhone → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "授权外部文件夹",
++  "iosWorkspaceFoldersStartHint": "启动引擎后，可在添加工作区时选择这些文件夹。",
++  "iosWorkspaceFoldersStopHint": "停止引擎后才能添加或移除授权；原文件不会被复制。",
++  "iosWorkspaceFoldersActive": "已授权 · 可用",
++  "iosWorkspaceFoldersPending": "等待引擎启动",
++  "iosWorkspaceFoldersUnavailable": "无法访问 · 停止引擎后移除并重新授权",
++  "iosWorkspaceFoldersRemoveHint": "移除此文件夹的授权？不会删除原文件。",
++  "iosWorkspaceFoldersError": "文件夹操作失败，请检查权限后重试。",
++  "iosWorkspaceFoldersRevoke": "移除授权",
+   "launchScreenTitle": "启动画面",
+   "launchDefault": "默认",
+   "launchCustom": "自定义",
+diff --git a/app/lib/state/connection_state.dart b/app/lib/state/connection_state.dart
+index 4cc017a17a4d3e7bb6cceb386e50a2693141adaf..37adbde1e74ea6cbe7cebc8de5c022ed876e6b78 100644
+--- a/app/lib/state/connection_state.dart
++++ b/app/lib/state/connection_state.dart
+@@ -155,7 +155,16 @@ class LocalConnectionController extends AsyncNotifier<HostConnection?> {
+       }
+     });
+     final apiKey = r.read(settingsProvider).apiKey;
+-    if (apiKey.isNotEmpty) await _pushKey(client, apiKey);
++    if (apiKey.isNotEmpty) {
++      final sync = _pushKey(client, apiKey);
++      // The embedded iOS engine can refresh its provider catalog while handling
++      // credentials/set. That network call is not part of loopback readiness.
++      if (ContainerPaths.enabled) {
++        unawaited(sync);
++      } else {
++        await sync;
++      }
++    }
+     if (!r.mounted) return null;
+     if (readyFailure case final failure?) Error.throwWithStackTrace(failure.$1, failure.$2);
+     final connection = HostConnection(client: client, isLocal: true);
+diff --git a/app/lib/state/terminal_state.dart b/app/lib/state/terminal_state.dart
+index 4f5cbf780257e5eb33c03e190576d9abeba7f75b..6d91108eb3c8d4f531332e42fe5103d398c5200f 100644
+--- a/app/lib/state/terminal_state.dart
++++ b/app/lib/state/terminal_state.dart
+@@ -20,6 +20,7 @@ import 'package:xterm/xterm.dart' show Terminal;
+ 
+ import '../l10n/l10n.dart';
+ import '../root/root_terminal_backend.dart';
++import '../runtime/container_paths.dart';
+ import 'connection_state.dart';
+ import 'root_state.dart';
+ 
+@@ -109,7 +110,11 @@ final terminalBackendProvider = Provider.autoDispose.family<TerminalBackend?, St
+   if (sessionId == rootTerminalOwner) {
+     return NativeRootTerminalBackend(ref.watch(rootChannelProvider), supported: ref.watch(localRootUnlockedProvider));
+   }
+-  final client = ref.watch(activeConnectionProvider.select((c) => c.value?.client));
++  final client = ref.watch(activeConnectionProvider.select((c) {
++    final connection = c.value;
++    if (ContainerPaths.enabled && connection?.isLocal == true && (c.isLoading || c.hasError)) return null;
++    return connection?.client;
++  }));
+   return client == null ? null : ClientTerminalBackend(client, sessionId);
+ });
+ 
+diff --git a/app/lib/ui/engine/engine_screen.dart b/app/lib/ui/engine/engine_screen.dart
+index 02f80345ae056f5e774febf2a0136b15434d8a81..e050d11925139240e503c9b441dac9e257e00520 100644
+--- a/app/lib/ui/engine/engine_screen.dart
++++ b/app/lib/ui/engine/engine_screen.dart
+@@ -31,6 +31,7 @@ import 'engine_status.dart';
+ import 'engine_capabilities.dart';
+ import 'file_sharing_settings.dart';
+ import 'linux_section.dart';
++import 'ios_workspace_folders_section.dart';
+ import 'local_uninstall.dart';
+ import 'reset_outcome.dart';
+ import 'root_maintenance_banner.dart';
+@@ -189,6 +190,7 @@ class EngineScreen extends ConsumerWidget {
+                   ),
+                 ),
+               ),
++            if (ref.watch(operatingSystemProvider) == 'ios') const IOSWorkspaceFoldersSection(),
+             // Their home is 设置; the way in from here keeps the name.
+             SettingsSection(
+               title: l10n.commonMore,
+diff --git a/app/lib/ui/terminal/terminal_page.dart b/app/lib/ui/terminal/terminal_page.dart
+index e71712120e771de986ba6f883fc64df9f03cd515..6c556ba79e7df81bebc62af8c87b8e41b1e601fd 100644
+--- a/app/lib/ui/terminal/terminal_page.dart
++++ b/app/lib/ui/terminal/terminal_page.dart
+@@ -12,6 +12,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import '../../l10n/l10n.dart';
+ import '../../root/root_terminal_backend.dart' show rootTerminalOwner;
+ import '../../state/android_features.dart';
++import '../../state/connection_state.dart';
++import '../../state/hosts_state.dart';
+ import '../../state/runtime_capabilities_state.dart';
+ import '../../state/terminal_state.dart';
+ import '../common/app_dialog.dart';
+@@ -234,9 +236,18 @@ class _TerminalPageState extends ConsumerState<TerminalPage> {
+ 
+     final Widget body;
+     if (state.offline) {
+-      body = Center(
+-        child: EmptyView(icon: AppIcons.offline, title: TerminalCopy.offline),
+-      );
++      final retryLocal = !root && ref.watch(operatingSystemProvider) == 'ios' && ref.watch(activeHostProvider).isLocal;
++      final connection = retryLocal ? ref.watch(activeConnectionProvider) : null;
++      body = connection?.isLoading == true && connection?.hasError == false
++          ? TerminalCardPlaceholder(label: l10n.botsTerminalOpening)
++          : Center(
++              child: EmptyView(
++                icon: AppIcons.offline,
++                title: TerminalCopy.offline,
++                actionLabel: retryLocal ? l10n.commonRetry : null,
++                onAction: retryLocal ? () => ref.invalidate(localConnectionProvider) : null,
++              ),
++            );
+     } else if (revoked) {
+       // Revoked (plugin off or removed, safe mode): native already ended every
+       // Root process; only re-enabling the plugin brings the terminal back.
+diff --git a/app/lib/ui/workspace/directory_picker.dart b/app/lib/ui/workspace/directory_picker.dart
+index 3be1f128cddfe149cd710e68aa388ceb0b3e0a84..5a609f105a76c403cdb3fb8aa7a0ac96e8ab2c00 100644
+--- a/app/lib/ui/workspace/directory_picker.dart
++++ b/app/lib/ui/workspace/directory_picker.dart
+@@ -16,6 +16,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import '../../l10n/l10n.dart';
+ import '../../runtime/local_paths.dart';
+ import '../../state/connection_state.dart';
++import '../../state/android_features.dart';
++import '../../state/ios_workspace_folders.dart';
+ import '../../state/hosts_state.dart' show HostKind;
+ import '../../state/sessions_state.dart' show localWorkspaceDir;
+ import '../../state/settings_state.dart';
+@@ -196,7 +198,10 @@ class _DirectoryLocationsSheetState extends ConsumerState<DirectoryLocationsShee
+     final recent = ref.watch(workspacePrefsProvider.select((p) => p.recent));
+     final shortcuts = directoryShortcuts(local: local, phoneStorage: phoneStorage, workingDir: conn?.workingDirectory);
+     final canBrowse = conn?.client.canBrowseDirectories ?? false;
+-    final known = {for (final s in shortcuts) ?s.path};
++    final ios = conn?.isLocal == true && ref.watch(operatingSystemProvider) == 'ios';
++    final folders = ios ? ref.watch(iosWorkspaceFoldersProvider).value ?? const <IOSWorkspaceFolder>[] : const <IOSWorkspaceFolder>[];
++    final granted = folders.where((folder) => folder.active && folder.path.isNotEmpty).toList();
++    final known = {for (final s in shortcuts) ?s.path, for (final folder in granted) folder.path};
+     final places = [
+       for (final p in recent)
+         if (!known.contains(p)) p,
+@@ -225,6 +230,20 @@ class _DirectoryLocationsSheetState extends ConsumerState<DirectoryLocationsShee
+                         ListPageRow(icon: s.icon, title: s.title, subtitle: s.subtitle, onTap: () => _browse(s.path)),
+                     ],
+                   ),
++                if (granted.isNotEmpty)
++                  SheetGroup(
++                    title: l10n.iosWorkspaceFoldersTitle,
++                    margin: margin,
++                    children: [
++                      for (final folder in granted)
++                        ListPageRow(
++                          icon: AppIcons.defaultFolder,
++                          title: folder.shared ? l10n.iosWorkspaceFoldersShared : folder.name,
++                          subtitle: folder.shared ? l10n.iosWorkspaceFoldersSharedHint : l10n.iosWorkspaceFoldersActive,
++                          onTap: () => Navigator.of(context).pop(folder.path),
++                        ),
++                    ],
++                  ),
+                 if (canBrowse && places.isNotEmpty)
+                   SheetGroup(
+                     title: l10n.remoteDirectoryRecent,
+diff --git a/app/ohos/entry/src/main/cpp/host_core.cpp b/app/ohos/entry/src/main/cpp/host_core.cpp
+index 68b28d254e8b50382bad0f7217a133403763fcbc..6dbf354ae6f8683c3f11b75772f51e645f295771 100644
+--- a/app/ohos/entry/src/main/cpp/host_core.cpp
++++ b/app/ohos/entry/src/main/cpp/host_core.cpp
+@@ -270,7 +270,11 @@ void Host::Start(HostOptions options, StartNode start_node, StopNode stop_node)
+                 root.rfind(options.linux_directory + "/", 0) != 0,
+             "ERR_OHOS_LINUX_DIRECTORY", "Linux data must be separate from the runtime and host workspace");
+   }
++#if defined(DSH_IOS_HOST)
++  Require(!options.workspace_roots.empty(), "ERR_OHOS_HOST_WORKSPACES", "The primary guest workspace is required");
++#else
+   Require(options.workspace_roots.size() == 1, "ERR_OHOS_HOST_WORKSPACES", "The single authorized guest workspace is required");
++#endif
+   for (auto& root : options.workspace_roots) root = Directory(root);
+   const auto user_home = options.guest_root + "/root";
+   const auto expected_home = user_home + "/.dsh";
+@@ -282,6 +286,23 @@ void Host::Start(HostOptions options, StartNode start_node, StopNode stop_node)
+   }
+   Require(options.dsh_home == expected_home && options.workspace_roots[0] == expected_workspace,
+           "ERR_OHOS_HOST_LAYOUT", "Home and workspace must match the trusted guest root");
++#if defined(DSH_IOS_HOST)
++  // Additional roots come only from App-owned Documents/Shared or OS grants.
++  // Validate again at the host boundary; never overlap protected data or another root.
++  const auto overlaps = [](const std::string& a, const std::string& b) {
++    return a == b || a == "/" || b == "/" || a.rfind(b + "/", 0) == 0 || b.rfind(a + "/", 0) == 0;
++  };
++  for (size_t i = 1; i < options.workspace_roots.size(); ++i) {
++    const auto& root = options.workspace_roots[i];
++    for (const auto& protected_root : {options.guest_root, options.runtime_root, options.cache_dir,
++                                      options.native_library_dir, options.linux_directory}) {
++      Require(!overlaps(root, protected_root), "ERR_OHOS_HOST_WORKSPACES", "Workspace overlaps protected data");
++    }
++    for (size_t j = 0; j < i; ++j) {
++      Require(!overlaps(root, options.workspace_roots[j]), "ERR_OHOS_HOST_WORKSPACES", "Workspace roots overlap");
++    }
++  }
++#endif
+   for (const auto& [key, value] : options.env) {
+     Require(!key.empty() && key.find_first_of("=\0", 0, 2) == std::string::npos &&
+                 value.find('\0') == std::string::npos && !ProtectedEnv(key),
+diff --git a/app/test/remote/local_connection_test.dart b/app/test/remote/local_connection_test.dart
+index 1cc8a7e1fa611b178b60707075159363457c5e32..5aae9d040fe11d2ce4a225e0078518e606cc5ae8 100644
+--- a/app/test/remote/local_connection_test.dart
++++ b/app/test/remote/local_connection_test.dart
+@@ -1,11 +1,13 @@
+ import 'dart:async';
+ 
+ import 'package:dsh_app/runtime/runtime_bridge.dart';
++import 'package:dsh_app/runtime/container_paths.dart';
+ import 'package:dsh_app/runtime/runtime_state.dart';
+ import 'package:dsh_app/state/connection_state.dart';
+ import 'package:dsh_app/state/settings_state.dart';
+ import 'package:dsh_client/dsh_client.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter/foundation.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ 
+@@ -29,6 +31,11 @@ class _Settings extends SettingsController {
+   AppSettings build() => const AppSettings(loaded: true);
+ }
+ 
++class _KeySettings extends SettingsController {
++  @override
++  AppSettings build() => const AppSettings(loaded: true, apiKey: 'test-key');
++}
++
+ /// Waiting out a reconnect backoff until asked to try now.
+ class _BackoffMux extends ReadyMux {
+   var current = DshConnectionState.connected;
+@@ -57,10 +64,48 @@ class _Client extends DshClient {
+   }
+ }
+ 
++class _SlowKeyClient extends _Client {
++  final pendingKey = Completer<void>();
++  bool syncing = false;
++
++  @override
++  Future<void> setProviderKey(String apiKey, {String ref = 'DEEPSEEK_API_KEY'}) {
++    syncing = true;
++    return pendingKey.future;
++  }
++}
++
+ void main() {
+   TestWidgetsFlutterBinding.ensureInitialized();
+   setUp(() => SharedPreferences.setMockInitialValues({}));
+ 
++  test('iOS connection does not wait for a slow provider catalog', () async {
++    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
++    addTearDown(() {
++      debugDefaultTargetPlatformOverride = null;
++      ContainerPaths.resetForTest();
++    });
++    final client = _SlowKeyClient();
++    addTearDown(() {
++      if (!client.pendingKey.isCompleted) client.pendingKey.complete();
++    });
++    final c = ProviderContainer(
++      overrides: [
++        settingsProvider.overrideWith(_KeySettings.new),
++        localRuntimeProvider.overrideWith(_Runtime.new),
++        networkKicksProvider.overrideWithValue(const Stream.empty()),
++        localClientConnectorProvider.overrideWithValue(({required baseUri, required token}) async => client),
++      ],
++    );
++    addTearDown(c.dispose);
++    final sub = c.listen(localConnectionProvider, (_, _) {});
++    addTearDown(sub.close);
++    await until(c, localConnectionProvider, (s) => s.value != null && !s.isLoading, what: '本机连接不等待凭据刷新');
++    expect(client.syncing, isTrue);
++    expect(client.pendingKey.isCompleted, isFalse);
++    expect(c.read(localConnectionProvider).value!.client, same(client));
++  });
++
+   test('a replaced build closes its late client', () async {
+     final pending = <Completer<DshClient>>[];
+     final c = ProviderContainer(
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 07bb37161ff109cb56b5a1db7eca5d507bbfd8ca..74aed7280dc70db12f18ad09d3101393ed67a830 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -250,6 +250,12 @@ OpenAI 官方登录（`openai-siwc`）由 `app/assets/engine/auth/siwc/provider.
+ 
+ 这条垂线的定向验证需要准备好的 `DSH_PREFIX` 和真实 `PNPM_BIN`：`node --expose-internals --test runtime/tests/plugin-update-*.test.mjs` 通过私有 registry 驱动真实包安装与 Loader/HMR；`runtime/tests/plugin-manager-cancel-tree-confirmation/run.py --prefix <runtime> --out <evidence>` 使用真实 Token、Connection、Gateway 与操作服务，但包管理进程是受控测试程序，用于验证取消、恢复和进程组边界。
+ 
++### iOS 本机共享工作区与目录授权
++
++本机引擎页的 `IOSWorkspaceFoldersSection` 使用 `dsh/runtime` 的三个专用方法；`IOSWorkspaceFolders.swift` 是唯一授权所有者。共享目录固定为 App Documents 下的 Shared；外部目录仅由 iOS 文件夹选择器以原地打开方式授权，书签存放在 Application Support，取消授权不删除文件。引擎停止后方可修改授权，启动时解析书签并持有 scope，原生引擎退出且 join 完成后再释放。无法解析、过期或重叠的授权不进入白名单。
++
++`dsh_host_start_with_workspaces` 接受额外目录，`Host::Start` 在 iOS 才允许多个互不重叠的根且拒绝受保护目录；原内部 workspace 仍是固定主根。会话选择额外根后，现有虚拟 shell / iSH guest 仍按该会话的工作区做边界检查，不挂载整机。Flutter 添加工作区或引擎页的「添加工作区」通过本机 DSH registry 注册，原生与内嵌网页共享登记结果。现阶段不提供外部 File Provider 离线下载保证、iCloud 同步、路径搬迁自动重新绑定或后台永久驻留保证。
++
+ ## 4. 架构护栏、生成链与 CI 分工
+ 
+ ### 4.1 六条架构硬护栏
+diff --git a/runtime/ios/host/ios_host.cc b/runtime/ios/host/ios_host.cc
+index 00c87960beaab950e8c3c352821b41dca420646d..a303c53bb127efe8cb38ad3ae728db932860dd01 100644
+--- a/runtime/ios/host/ios_host.cc
++++ b/runtime/ios/host/ios_host.cc
+@@ -85,9 +85,9 @@ int dsh_host_guest_config(int enabled, const char* json) {
+ }
+ 
+ extern "C" __attribute__((visibility("default")))
+-int dsh_host_start(const char* runtime_root, const char* guest_root, const char* dsh_home, const char* cache_dir,
++int dsh_host_start_with_workspaces(const char* runtime_root, const char* guest_root, const char* dsh_home, const char* cache_dir,
+                    const char* native_library_dir, const char* linux_directory, const char* workspace,
+-                   int env_count, const char** env_keys,
++                   int extra_count, const char** extra_roots, int env_count, const char** env_keys,
+                    const char** env_values, char** error_code, char** error_message) {
+   dsh::HostOptions options;
+   options.runtime_root = runtime_root;
+@@ -97,6 +97,11 @@ int dsh_host_start(const char* runtime_root, const char* guest_root, const char*
+   options.native_library_dir = native_library_dir;
+   options.linux_directory = linux_directory;
+   options.workspace_roots = {workspace};
++  if (extra_count < 0 || (extra_count && !extra_roots)) return 1;
++  for (int i = 0; i < extra_count; ++i) {
++    if (!extra_roots[i]) return 1;
++    options.workspace_roots.emplace_back(extra_roots[i]);
++  }
+   for (int i = 0; i < env_count; ++i) options.env[env_keys[i]] = env_values[i];
+   // The virtual shell finds its commands through this, in its own filesystem. What the
+   // process inherits varies (the Simulator's has no /bin), and nothing else runs from it.
+@@ -128,6 +133,16 @@ int dsh_host_start(const char* runtime_root, const char* guest_root, const char*
+   return 1;
+ }
+ 
++// Keep the existing one-workspace ABI for the simulator/test harness.
++extern "C" __attribute__((visibility("default")))
++int dsh_host_start(const char* runtime_root, const char* guest_root, const char* dsh_home, const char* cache_dir,
++                   const char* native_library_dir, const char* linux_directory, const char* workspace,
++                   int env_count, const char** env_keys,
++                   const char** env_values, char** error_code, char** error_message) {
++  return dsh_host_start_with_workspaces(runtime_root, guest_root, dsh_home, cache_dir, native_library_dir, linux_directory,
++                                        workspace, 0, nullptr, env_count, env_keys, env_values, error_code, error_message);
++}
++
+ extern "C" __attribute__((visibility("default"))) void dsh_host_stop() {
+   std::lock_guard<std::mutex> lock(host_mutex);
+   if (host) host->Stop();
+diff --git a/runtime/ios/host/relocation_origin.h b/runtime/ios/host/relocation_origin.h
+index c1f28ed4b346f0f33943a46ece3b87da4e4df8c5..2e35070dc4e16ec5f2cbc37195a99c5bee6a53ce 100644
+--- a/runtime/ios/host/relocation_origin.h
++++ b/runtime/ios/host/relocation_origin.h
+@@ -57,7 +57,7 @@ inline void PreserveRelocationOrigin(const HostOptions& options) {
+         "The relocation module must remain inside its runtime");
+   const auto guest = Directory(options.guest_root);
+   const auto home = Directory(options.dsh_home);
+-  Check(home == guest + "/root/.dsh" && options.workspace_roots.size() == 1 &&
++  Check(home == guest + "/root/.dsh" && !options.workspace_roots.empty() &&
+             Directory(options.workspace_roots.front()) == guest + "/root/workspace",
+         "Relocation requires the fixed iOS guest layout");
+   // Do not write an origin on an invalid start with absent support directories.
+diff --git a/runtime/ios/storage/relocate.mjs b/runtime/ios/storage/relocate.mjs
+index 927852efb8f89f4e16200a0886521e4df74da55f..8625a6e0e9d36c47c2d3b677dc55b71eb127f479 100644
+--- a/runtime/ios/storage/relocate.mjs
++++ b/runtime/ios/storage/relocate.mjs
+@@ -55,7 +55,7 @@ export function rootFromProfile(profile) {
+   const directory = select('working-directory').defaultDirectory;
+   const policy = select('sandbox-policy').workspaceRoot;
+   const workspaces = select('ohos-subprocess').workspaceRoots;
+-  if (!Array.isArray(workspaces) || workspaces.length !== 1 || directory !== policy ||
++  if (!Array.isArray(workspaces) || workspaces.length === 0 || directory !== policy ||
+       directory !== workspaces[0] || !validRoot(directory) || !directory.endsWith('/root/workspace')) {
+     refuse('inconsistent legacy profile anchors');
+   }
+diff --git a/runtime/tests/ohos/host-core.cc b/runtime/tests/ohos/host-core.cc
+index 7ce3397fd332bbc12c0458c9773e80b9c5a9f9e6..3fb2a143bcb435e2f7519e06b9c7a87143ee8d28 100644
+--- a/runtime/tests/ohos/host-core.cc
++++ b/runtime/tests/ohos/host-core.cc
+@@ -126,6 +126,18 @@ int main(int argc, char** argv) {
+     options.workspace_roots = {(base / "other-workspace").string()}; std::filesystem::create_directory(options.workspace_roots[0]);
+   }
+   if (scenario == "layout-many-roots") options.workspace_roots.push_back(options.workspace_roots[0]);
++  if (scenario == "extra-workspace" || scenario == "extra-overlap") {
++    const auto external = (base / "external").string();
++    std::filesystem::create_directories(external + "/nested");
++    options.workspace_roots.push_back(external);
++    if (scenario == "extra-overlap") options.workspace_roots.push_back(external + "/nested");
++  }
++  if (scenario == "extra-protected") options.workspace_roots.push_back(options.dsh_home);
++  if (scenario == "extra-root") options.workspace_roots.push_back("/");
++  if (scenario == "extra-symlink") {
++    std::filesystem::create_directory_symlink(options.dsh_home, base / "external-link");
++    options.workspace_roots.push_back((base / "external-link").string());
++  }
+   if (scenario == "layout-missing-agents") std::filesystem::remove(options.guest_root + "/root/.agents");
+   if (scenario == "layout-agents-link" || scenario == "layout-workspace-link") {
+     const auto path = options.guest_root + (scenario == "layout-agents-link" ? "/root/.agents" : "/root/workspace");
+@@ -148,7 +160,12 @@ int main(int argc, char** argv) {
+   dsh::Host host([&](const std::string&, const std::string& line) {
+     std::lock_guard<std::mutex> lock(output_mutex); forwarded += line + '\n';
+   });
+-  const bool invalid = scenario == "no-roots" || scenario == "filesystem-root" || scenario == "missing-home" ||
++  const bool invalid_extra = scenario.compare(0, 6, "extra-") == 0
++#if defined(DSH_IOS_HOST)
++      && scenario != "extra-workspace"
++#endif
++      ;
++  const bool invalid = invalid_extra || scenario == "no-roots" || scenario == "filesystem-root" || scenario == "missing-home" ||
+       scenario == "protected-env" || scenario == "inherited-node-options" || scenario == "runtime-symlink" ||
+       scenario.compare(0, 7, "native-") == 0 || scenario.compare(0, 7, "layout-") == 0;
+   try {
+@@ -161,6 +178,7 @@ int main(int argc, char** argv) {
+     if (scenario.compare(0, 7, "layout-") == 0)
+       assert(error.code == (scenario == "layout-env-agents" ? "ERR_OHOS_HOST_ENV" :
+           scenario == "layout-many-roots" ? "ERR_OHOS_HOST_WORKSPACES" : "ERR_OHOS_HOST_LAYOUT"));
++    if (invalid_extra && scenario != "extra-root") assert(error.code == "ERR_OHOS_HOST_WORKSPACES");
+     std::cout << "PASS " << scenario << '\n'; return 0;
+   }
+   if (scenario == "stop-race" || scenario == "stop-running") {
+diff --git a/runtime/tests/ohos/host-core.py b/runtime/tests/ohos/host-core.py
+index 48a5b1fd0837d672bcba048d46f9a39eb3872443..be1bef3d97b95230ee7a49efbebdbb3c647be769 100644
+--- a/runtime/tests/ohos/host-core.py
++++ b/runtime/tests/ohos/host-core.py
+@@ -34,7 +34,8 @@ def main():
+                  'native-missing-file', 'native-not-regular', 'native-file-symlink', 'native-env-override',
+                  'layout-no-guest', 'layout-relative-guest', 'layout-root-guest', 'layout-missing-guest',
+                  'layout-wrong-home', 'layout-wrong-workspace', 'layout-many-roots', 'layout-missing-agents',
+-                 'layout-agents-link', 'layout-workspace-link', 'layout-env-agents']:
++                 'layout-agents-link', 'layout-workspace-link', 'layout-env-agents',
++                 'extra-workspace', 'extra-overlap', 'extra-protected', 'extra-root', 'extra-symlink']:
+         case = args.out / name
+         env = {k: v for k, v in os.environ.items() if k in ['PATH', 'LANG', 'LC_ALL']}
+         result = subprocess.run([str(args.out / 'host-core'), name, str(case)], env=env,
+@@ -45,7 +46,10 @@ def main():
+         if profile.exists():
+             config = json.loads(profile.read_text())
+             roots = config[-1]['insert'][0]['config']['workspaceRoots']
+-            assert roots == [str(guest / 'root/workspace')]
++            expected = [str(guest / 'root/workspace')]
++            if args.ios and name == 'extra-workspace':
++                expected.append(str(case / 'external'))
++            assert roots == expected
+             assert config[2]['config']['defaultDirectory'] == roots[0]
+             assert config[3]['config'] == {'mode': 'workspace-write', 'workspaceRoot': roots[0]}
+             assert config[0] == {'id': 'subprocess', 'disabled': True}
+diff --git a/tooling/ios/CHANNEL_COVERAGE.md b/tooling/ios/CHANNEL_COVERAGE.md
+index 56fa32dc98bd997a79ea7459060a92fdcef1c2a2..2363c10bf119eeec53620776208999da6bc72493 100644
+--- a/tooling/ios/CHANNEL_COVERAGE.md
++++ b/tooling/ios/CHANNEL_COVERAGE.md
+@@ -41,3 +41,7 @@ Flutter 的 `MethodChannel` 即使 iOS 未注册同名通道也能编译通过
+ 共享内核升级时，`specialize-runtime.py` 对图片、HOME、诊断文案、活动时钟和 guest 输入的每处精确替换都须重新匹配。`guest-runtime-fixture.py` 从组合配置读取版本，并要求独立前缀的 `target-report.json` 来自实际补丁流程。`guest-tests/runtime.test.mjs` 使用当前内核的工具注册表、SessionData 和 SessionStore，执行原有审批、单次票据、暂停恢复、Node Worker 与文件系统行为断言；Linux 通道由记录边界替代，因此通过并不证明 iSH 已执行命令。
+ 
+ `guest-tests/attachment-home.test.mjs` 使用真实特化后的附件存储和真实磁盘 I/O，覆盖新建与已有默认 HOME、同步失败重试，以及自定义、失配和非规范 HOME 的既有边界。它不执行 ImageIO 或原生发布 owner。图片编解码、iSH、容器授权和进程恢复仍需 `ios-guest.yml` 中的 Apple 构建与模拟器路径，并在真机核实。
++
++### iOS 工作区文件夹
++
++现有 `dsh/runtime` 增加 `workspaceFolders`（当前授权状态）、`pickWorkspaceFolder`（仅引擎停止后调用 iOS 系统目录选择器）、`removeWorkspaceFolder`（仅停止后撤销书签，不删除目录）。不增加任意路径授权方法，且 Dart 仅在 iOS 本机调用。
+diff --git a/app/ios/Runner/IOSWorkspaceFolders.swift b/app/ios/Runner/IOSWorkspaceFolders.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..632832645b456095615fd03ace853ec30cfede70
+--- /dev/null
++++ b/app/ios/Runner/IOSWorkspaceFolders.swift
+@@ -0,0 +1,158 @@
++import Foundation
++import UIKit
++import UniformTypeIdentifiers
++import Darwin
++
++/// Engine queue only. Bookmarks, not remembered absolute paths, grant access.
++/// Keep a scope alive until native State has joined the corresponding engine.
++final class IOSWorkspaceFolders {
++  private struct Grant: Codable {
++    var id: String
++    var name: String
++    var bookmark: Data
++  }
++  private let store: URL
++  private let documents: URL
++  private var scopes: [URL] = []
++  private var activePaths: [String: String] = [:]
++
++  init(support: URL) {
++    store = support.appendingPathComponent("ios-workspace-folders.json")
++    documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
++  }
++
++  private func fail(_ code: String) -> EngineFailure {
++    EngineFailure(code, "工作区文件夹不可用，请检查授权后重试。")
++  }
++
++  private func canonical(_ url: URL) throws -> String {
++    guard url.isFileURL, let value = realpath(url.path, nil) else { throw fail("ios_workspace_path") }
++    defer { free(value) }
++    let path = String(cString: value)
++    var directory: ObjCBool = false
++    guard path != "/", FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue else {
++      throw fail("ios_workspace_path")
++    }
++    return path
++  }
++
++  private func overlaps(_ a: String, _ b: String) -> Bool {
++    a == b || a.hasPrefix(b + "/") || b.hasPrefix(a + "/")
++  }
++
++  private func shared() throws -> String {
++    try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
++    let base = try canonical(documents)
++    let folder = documents.appendingPathComponent("Shared", isDirectory: true)
++    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++    let path = try canonical(folder)
++    guard path == base + "/Shared" else { throw fail("ios_workspace_path") }
++    return path
++  }
++
++  private func load() throws -> [Grant] {
++    guard FileManager.default.fileExists(atPath: store.path) else { return [] }
++    return try JSONDecoder().decode([Grant].self, from: Data(contentsOf: store))
++  }
++
++  private func save(_ grants: [Grant]) throws {
++    try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
++    try JSONEncoder().encode(grants).write(to: store, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
++  }
++
++  private func externalPath(_ url: URL) throws -> String {
++    let path = try canonical(url)
++    let privateHome = try canonical(URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
++    guard !overlaps(path, privateHome) else { throw fail("ios_workspace_private") }
++    return path
++  }
++
++  func add(_ url: URL) throws {
++    guard url.startAccessingSecurityScopedResource() else { throw fail("ios_workspace_permission") }
++    defer { url.stopAccessingSecurityScopedResource() }
++    let path = try externalPath(url)
++    var grants = try load()
++    // Do not add overlapping permissions; compare only currently resolvable grants.
++    for grant in grants {
++      var stale = false
++      guard let other = try? URL(resolvingBookmarkData: grant.bookmark, options: [.withoutUI], relativeTo: nil,
++                                 bookmarkDataIsStale: &stale), other.startAccessingSecurityScopedResource() else { continue }
++      defer { other.stopAccessingSecurityScopedResource() }
++      if let old = try? externalPath(other), overlaps(path, old) { throw fail("ios_workspace_overlap") }
++    }
++    let bookmark = try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
++    grants.append(Grant(id: UUID().uuidString, name: url.lastPathComponent, bookmark: bookmark))
++    try save(grants)
++  }
++
++  func remove(_ id: String) throws {
++    var grants = try load()
++    grants.removeAll { $0.id == id }
++    try save(grants)
++  }
++
++  /// A stale or inaccessible grant is not an engine failure and must never be
++  /// replaced by an unscoped path. Keep it visible so the user can remove/re-add.
++  func activate() throws -> [String] {
++    release()
++    let sharedPath = try shared()
++    activePaths["shared"] = sharedPath
++    var paths = [sharedPath]
++    // Corrupt store fails closed (shared still works); list() reports the error.
++    for grant in (try? load()) ?? [] {
++      var stale = false
++      guard let url = try? URL(resolvingBookmarkData: grant.bookmark, options: [.withoutUI], relativeTo: nil,
++                               bookmarkDataIsStale: &stale), !stale, url.startAccessingSecurityScopedResource() else { continue }
++      guard let path = try? externalPath(url), !paths.contains(where: { overlaps($0, path) }) else {
++        url.stopAccessingSecurityScopedResource()
++        continue
++      }
++      scopes.append(url)
++      activePaths[grant.id] = path
++      paths.append(path)
++    }
++    return paths
++  }
++
++  func release() {
++    for url in scopes { url.stopAccessingSecurityScopedResource() }
++    scopes.removeAll()
++    activePaths.removeAll()
++  }
++
++  func list() throws -> [[String: Any]] {
++    _ = try shared()
++    func row(_ id: String, _ name: String) -> [String: Any] {
++      ["id": id, "name": name, "active": activePaths[id] != nil, "path": activePaths[id] ?? ""]
++    }
++    return [row("shared", "Shared")] + (try load()).map { row($0.id, $0.name) }
++  }
++}
++
++/// Main thread only; UIKit owns the directory selection, never a typed path.
++final class IOSWorkspaceFolderPicker: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
++  private var completion: ((URL?) -> Void)?
++
++  func pick(_ done: @escaping (URL?) -> Void) {
++    guard completion == nil, let presenter = topViewController(), presenter.viewIfLoaded?.window != nil else {
++      done(nil)
++      return
++    }
++    completion = done
++    let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
++    picker.allowsMultipleSelection = false
++    picker.delegate = self
++    presenter.present(picker, animated: true)
++    picker.presentationController?.delegate = self
++  }
++
++  private func finish(_ url: URL?) {
++    let done = completion
++    completion = nil
++    done?(url)
++  }
++
++  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finish(urls.first) }
++  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
++  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish(nil) }
++}
+diff --git a/app/lib/l10n/parts/ios_workspace_folders_en.arb b/app/lib/l10n/parts/ios_workspace_folders_en.arb
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd7a28830a9ee4b3c4871e292bfdd555cc8d3aae
+--- /dev/null
++++ b/app/lib/l10n/parts/ios_workspace_folders_en.arb
+@@ -0,0 +1,14 @@
++{
++  "iosWorkspaceFoldersTitle": "Local storage and folder grants",
++  "iosWorkspaceFoldersShared": "Shared folder",
++  "iosWorkspaceFoldersSharedHint": "Files → On My iPhone → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "Grant access to an external folder",
++  "iosWorkspaceFoldersStartHint": "Start the engine to select these folders as workspaces.",
++  "iosWorkspaceFoldersStopHint": "Stop the engine to add or remove grants. Original files are not copied.",
++  "iosWorkspaceFoldersActive": "Granted · Available",
++  "iosWorkspaceFoldersPending": "Awaiting engine start",
++  "iosWorkspaceFoldersUnavailable": "Access unavailable · Stop the engine and grant again",
++  "iosWorkspaceFoldersRemoveHint": "Remove access to this folder? Original files will not be deleted.",
++  "iosWorkspaceFoldersError": "Folder operation failed. Check access and retry.",
++  "iosWorkspaceFoldersRevoke": "Revoke"
++}
+diff --git a/app/lib/l10n/parts/ios_workspace_folders_es.arb b/app/lib/l10n/parts/ios_workspace_folders_es.arb
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a62200fb08f13f1665dc6aae56d67d9327a4638
+--- /dev/null
++++ b/app/lib/l10n/parts/ios_workspace_folders_es.arb
+@@ -0,0 +1,14 @@
++{
++  "iosWorkspaceFoldersTitle": "Almacenamiento local y permisos de carpeta",
++  "iosWorkspaceFoldersShared": "Carpeta compartida",
++  "iosWorkspaceFoldersSharedHint": "Archivos → En mi iPhone → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "Autorizar una carpeta externa",
++  "iosWorkspaceFoldersStartHint": "Inicia el motor para elegir estas carpetas como espacios de trabajo.",
++  "iosWorkspaceFoldersStopHint": "Detén el motor para añadir o quitar permisos. No se copian los archivos originales.",
++  "iosWorkspaceFoldersActive": "Autorizada · Disponible",
++  "iosWorkspaceFoldersPending": "Esperando el inicio del motor",
++  "iosWorkspaceFoldersUnavailable": "Sin acceso · Detén el motor y vuelve a autorizar",
++  "iosWorkspaceFoldersRemoveHint": "¿Quitar el acceso a esta carpeta? No se borrarán los archivos originales.",
++  "iosWorkspaceFoldersError": "Error de carpeta. Comprueba los permisos e inténtalo de nuevo.",
++  "iosWorkspaceFoldersRevoke": "Revocar"
++}
+diff --git a/app/lib/l10n/parts/ios_workspace_folders_ja.arb b/app/lib/l10n/parts/ios_workspace_folders_ja.arb
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b832062f66ae541c1b8cd21b1f268a0faa42557
+--- /dev/null
++++ b/app/lib/l10n/parts/ios_workspace_folders_ja.arb
+@@ -0,0 +1,14 @@
++{
++  "iosWorkspaceFoldersTitle": "ローカルストレージとフォルダ許可",
++  "iosWorkspaceFoldersShared": "共有フォルダ",
++  "iosWorkspaceFoldersSharedHint": "ファイル → このiPhone内 → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "外部フォルダへのアクセスを許可",
++  "iosWorkspaceFoldersStartHint": "エンジンを起動すると、これらのフォルダをワークスペースに選択できます。",
++  "iosWorkspaceFoldersStopHint": "許可の追加・解除にはエンジンの停止が必要です。元のファイルはコピーされません。",
++  "iosWorkspaceFoldersActive": "許可済み・利用可能",
++  "iosWorkspaceFoldersPending": "エンジンの起動待ち",
++  "iosWorkspaceFoldersUnavailable": "利用不可・停止後に再許可してください",
++  "iosWorkspaceFoldersRemoveHint": "このフォルダのアクセス許可を解除しますか？元のファイルは削除されません。",
++  "iosWorkspaceFoldersError": "フォルダ操作に失敗しました。アクセス権を確認して再試行してください。",
++  "iosWorkspaceFoldersRevoke": "許可を解除"
++}
+diff --git a/app/lib/l10n/parts/ios_workspace_folders_ko.arb b/app/lib/l10n/parts/ios_workspace_folders_ko.arb
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec6c991448a8ee4ab3b4328c0c157c05216a3303
+--- /dev/null
++++ b/app/lib/l10n/parts/ios_workspace_folders_ko.arb
+@@ -0,0 +1,14 @@
++{
++  "iosWorkspaceFoldersTitle": "로컬 저장소 및 폴더 권한",
++  "iosWorkspaceFoldersShared": "공유 폴더",
++  "iosWorkspaceFoldersSharedHint": "파일 → 나의 iPhone → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "외부 폴더 접근 허용",
++  "iosWorkspaceFoldersStartHint": "엔진을 시작하면 이 폴더들을 작업공간으로 선택할 수 있습니다.",
++  "iosWorkspaceFoldersStopHint": "권한을 추가하거나 제거하려면 엔진을 중지하세요. 원본 파일은 복사되지 않습니다.",
++  "iosWorkspaceFoldersActive": "권한 있음 · 사용 가능",
++  "iosWorkspaceFoldersPending": "엔진 시작 대기 중",
++  "iosWorkspaceFoldersUnavailable": "접근 불가 · 엔진을 중지하고 다시 허용하세요",
++  "iosWorkspaceFoldersRemoveHint": "이 폴더의 접근 권한을 제거할까요? 원본 파일은 삭제되지 않습니다.",
++  "iosWorkspaceFoldersError": "폴더 작업 실패. 권한을 확인하고 다시 시도하세요.",
++  "iosWorkspaceFoldersRevoke": "권한 제거"
++}
+diff --git a/app/lib/l10n/parts/ios_workspace_folders_ru.arb b/app/lib/l10n/parts/ios_workspace_folders_ru.arb
+new file mode 100644
+index 0000000000000000000000000000000000000000..c4261567275ee09870892b6c963915f7b1ede3f8
+--- /dev/null
++++ b/app/lib/l10n/parts/ios_workspace_folders_ru.arb
+@@ -0,0 +1,14 @@
++{
++  "iosWorkspaceFoldersTitle": "Локальное хранилище и доступ к папкам",
++  "iosWorkspaceFoldersShared": "Общая папка",
++  "iosWorkspaceFoldersSharedHint": "Файлы → На iPhone → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "Разрешить доступ к внешней папке",
++  "iosWorkspaceFoldersStartHint": "Запустите движок, чтобы выбрать эти папки как рабочие области.",
++  "iosWorkspaceFoldersStopHint": "Остановите движок, чтобы добавить или отозвать доступ. Исходные файлы не копируются.",
++  "iosWorkspaceFoldersActive": "Доступ разрешён",
++  "iosWorkspaceFoldersPending": "Ожидание запуска движка",
++  "iosWorkspaceFoldersUnavailable": "Нет доступа · Остановите движок и разрешите доступ снова",
++  "iosWorkspaceFoldersRemoveHint": "Отозвать доступ к папке? Исходные файлы не будут удалены.",
++  "iosWorkspaceFoldersError": "Ошибка операции с папкой. Проверьте доступ и повторите.",
++  "iosWorkspaceFoldersRevoke": "Отозвать"
++}
+diff --git a/app/lib/l10n/parts/ios_workspace_folders_zh.arb b/app/lib/l10n/parts/ios_workspace_folders_zh.arb
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa289a28d0212b05736de6884667dbdd59edbc07
+--- /dev/null
++++ b/app/lib/l10n/parts/ios_workspace_folders_zh.arb
+@@ -0,0 +1,14 @@
++{
++  "iosWorkspaceFoldersTitle": "本机存储与授权文件夹",
++  "iosWorkspaceFoldersShared": "共享文件夹",
++  "iosWorkspaceFoldersSharedHint": "文件 App → 我的 iPhone → DSH-Go → Shared",
++  "iosWorkspaceFoldersAdd": "授权外部文件夹",
++  "iosWorkspaceFoldersStartHint": "启动引擎后，可在添加工作区时选择这些文件夹。",
++  "iosWorkspaceFoldersStopHint": "停止引擎后才能添加或移除授权；原文件不会被复制。",
++  "iosWorkspaceFoldersActive": "已授权 · 可用",
++  "iosWorkspaceFoldersPending": "等待引擎启动",
++  "iosWorkspaceFoldersUnavailable": "无法访问 · 停止引擎后移除并重新授权",
++  "iosWorkspaceFoldersRemoveHint": "移除此文件夹的授权？不会删除原文件。",
++  "iosWorkspaceFoldersError": "文件夹操作失败，请检查权限后重试。",
++  "iosWorkspaceFoldersRevoke": "移除授权"
++}
+diff --git a/app/lib/state/ios_workspace_folders.dart b/app/lib/state/ios_workspace_folders.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..037478a194a00d60cd468b8dffd9a9ce8098c9b0
+--- /dev/null
++++ b/app/lib/state/ios_workspace_folders.dart
+@@ -0,0 +1,44 @@
++import 'package:flutter/services.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../runtime/runtime_state.dart';
++import 'android_features.dart';
++
++class IOSWorkspaceFolder {
++  const IOSWorkspaceFolder({required this.id, required this.name, required this.active, required this.path});
++  final String id;
++  final String name;
++  final bool active;
++  final String path;
++
++  bool get shared => id == 'shared';
++}
++
++class IOSWorkspaceFoldersBridge {
++  const IOSWorkspaceFoldersBridge([this.channel = const MethodChannel('dsh/runtime')]);
++  final MethodChannel channel;
++
++  Future<List<IOSWorkspaceFolder>> list() async {
++    final rows = await channel.invokeListMethod<Object?>('workspaceFolders') ?? const [];
++    return rows.map((row) {
++      final map = Map<Object?, Object?>.from(row as Map);
++      return IOSWorkspaceFolder(
++        id: map['id'] as String,
++        name: map['name'] as String,
++        active: map['active'] == true,
++        path: map['path'] as String,
++      );
++    }).toList(growable: false);
++  }
++
++  Future<void> pick() async => channel.invokeMethod<void>('pickWorkspaceFolder');
++  Future<void> remove(String id) => channel.invokeMethod<void>('removeWorkspaceFolder', {'id': id});
++}
++
++final iosWorkspaceFoldersBridgeProvider = Provider<IOSWorkspaceFoldersBridge>((ref) => const IOSWorkspaceFoldersBridge());
++final iosWorkspaceFoldersProvider = FutureProvider.autoDispose<List<IOSWorkspaceFolder>>((ref) {
++  if (ref.watch(operatingSystemProvider) != 'ios') return const [];
++  // Each restart has its own security-scoped access lifetime.
++  ref.watch(localRuntimeProvider.select((s) => (s.status.phase, s.status.baseUrl, s.status.token)));
++  return ref.watch(iosWorkspaceFoldersBridgeProvider).list();
++});
+diff --git a/app/lib/ui/engine/ios_workspace_folders_section.dart b/app/lib/ui/engine/ios_workspace_folders_section.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd80aa7849d40504efe7533fa74349a27ed79c2f
+--- /dev/null
++++ b/app/lib/ui/engine/ios_workspace_folders_section.dart
+@@ -0,0 +1,130 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../../l10n/l10n.dart';
++import '../../runtime/runtime_bridge.dart';
++import '../../runtime/runtime_state.dart';
++import '../../state/ios_workspace_folders.dart';
++import '../../state/connection_state.dart';
++import '../common/app_dialog.dart';
++import '../settings/settings_widgets.dart';
++import '../theme/app_icons.dart';
++
++/// Uses the existing engine controls to make permission changes explicit.
++/// No change to the engine's active roots is made while native jobs hold them.
++class IOSWorkspaceFoldersSection extends ConsumerStatefulWidget {
++  const IOSWorkspaceFoldersSection({super.key});
++
++  @override
++  ConsumerState<IOSWorkspaceFoldersSection> createState() => _IOSWorkspaceFoldersSectionState();
++}
++
++class _IOSWorkspaceFoldersSectionState extends ConsumerState<IOSWorkspaceFoldersSection> {
++  bool _busy = false;
++
++  Future<void> _change(Future<void> Function() action) async {
++    if (_busy) return;
++    setState(() => _busy = true);
++    try {
++      await action();
++    } catch (_) {
++      if (mounted) {
++        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.iosWorkspaceFoldersError)));
++      }
++    } finally {
++      if (mounted) {
++        ref.invalidate(iosWorkspaceFoldersProvider);
++        setState(() => _busy = false);
++      }
++    }
++  }
++
++  Future<void> _remove(IOSWorkspaceFolder folder) async {
++    final l10n = context.l10n;
++    final confirm = await showAppDialog<bool>(
++      context: context,
++      builder: (dialog) => AlertDialog(
++        title: Text(folder.name),
++        content: Text(l10n.iosWorkspaceFoldersRemoveHint),
++        actions: [
++          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
++          TextButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.commonConfirm)),
++        ],
++      ),
++    );
++    if (mounted && confirm == true) {
++      await _change(() => ref.read(iosWorkspaceFoldersBridgeProvider).remove(folder.id));
++    }
++  }
++
++  Future<void> _register(IOSWorkspaceFolder folder) async {
++    await _change(() async {
++      // Always use the local engine, even if the currently selected host is a
++      // remote computer. The registry is shared with the embedded web client.
++      final connection = ref.read(localConnectionProvider);
++      final client = connection.value?.client;
++      if (client == null || connection.isLoading || connection.hasError || !folder.active || folder.path.isEmpty) {
++        throw StateError('local workspace connection unavailable');
++      }
++      final created = await client.createWorkspace(folder.path);
++      if (mounted) {
++        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.remoteWorkspaceAdded(created.workspace.title))));
++      }
++    });
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final l10n = context.l10n;
++    final phase = ref.watch(localRuntimeProvider.select((s) => s.status.phase));
++    final stopped = !phase.isBusy && phase != RuntimePhase.running;
++    final folders = ref.watch(iosWorkspaceFoldersProvider);
++    final connection = phase == RuntimePhase.running ? ref.watch(localConnectionProvider) : null;
++    final canRegister = connection?.value != null && connection?.isLoading == false && connection?.hasError == false;
++    final items = folders.value ?? const <IOSWorkspaceFolder>[];
++    return SettingsSection(
++      title: l10n.iosWorkspaceFoldersTitle,
++      footer: Text(stopped ? l10n.iosWorkspaceFoldersStartHint : l10n.iosWorkspaceFoldersStopHint),
++      children: [
++        for (final folder in items)
++          SettingsTile(
++            icon: AppIcons.defaultFolder,
++            title: folder.shared ? l10n.iosWorkspaceFoldersShared : folder.name,
++            subtitle: folder.shared
++                ? l10n.iosWorkspaceFoldersSharedHint
++                : folder.active
++                    ? l10n.iosWorkspaceFoldersActive
++                    : stopped
++                        ? l10n.iosWorkspaceFoldersPending
++                        : l10n.iosWorkspaceFoldersUnavailable,
++            trailing: folder.active && !stopped
++                ? TextButton(
++                    onPressed: canRegister && !_busy ? () => _register(folder) : null,
++                    child: Text(l10n.remoteWorkspaceAdd),
++                  )
++                : !folder.shared && stopped
++                    ? TextButton(
++                        onPressed: !_busy ? () => _remove(folder) : null,
++                        child: Text(l10n.iosWorkspaceFoldersRevoke),
++                      )
++                    : null,
++          ),
++        if (folders.hasError)
++          SettingsTile(
++            title: l10n.iosWorkspaceFoldersError,
++            trailing: TextButton(
++              onPressed: () => ref.invalidate(iosWorkspaceFoldersProvider),
++              child: Text(l10n.commonRetry),
++            ),
++          ),
++        SettingsTile(
++          title: l10n.iosWorkspaceFoldersAdd,
++          onTap: stopped && !_busy ? () => _change(ref.read(iosWorkspaceFoldersBridgeProvider).pick) : null,
++          trailing: _busy || folders.isLoading
++              ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
++              : null,
++        ),
++      ],
++    );
++  }
++}
+diff --git a/app/test/runtime/ios_workspace_folders_test.dart b/app/test/runtime/ios_workspace_folders_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9415f4d379ee06ca8eef6019e1ad83746d56822
+--- /dev/null
++++ b/app/test/runtime/ios_workspace_folders_test.dart
+@@ -0,0 +1,35 @@
++import 'package:dsh_app/state/ios_workspace_folders.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  test('folder grants only accept native-selected folders and revoke by identifier', () async {
++    const channel = MethodChannel('dsh/runtime');
++    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
++    final calls = <MethodCall>[];
++    messenger.setMockMethodCallHandler(channel, (call) async {
++      calls.add(call);
++      if (call.method == 'workspaceFolders') {
++        return [
++          {'id': 'shared', 'name': 'Shared', 'path': '/app/Documents/Shared', 'active': true},
++          {'id': 'grant', 'name': 'Project', 'path': '', 'active': false},
++        ];
++      }
++      return null;
++    });
++    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
++    const bridge = IOSWorkspaceFoldersBridge(channel);
++    final rows = await bridge.list();
++    expect(rows.first.shared, isTrue);
++    expect(rows.first.active, isTrue);
++    expect(rows.last.path, isEmpty);
++    expect(rows.last.active, isFalse);
++    await bridge.pick();
++    await bridge.remove('grant');
++    expect(calls.map((call) => call.method), ['workspaceFolders', 'pickWorkspaceFolder', 'removeWorkspaceFolder']);
++    expect(calls[1].arguments, isNull);
++    expect(calls[2].arguments, {'id': 'grant'});
++  });
++}
+diff --git a/tooling/ios/tests/workspace-folders-relocation.test.mjs b/tooling/ios/tests/workspace-folders-relocation.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..84431141324a9165813a462c67411d73e5477289
+--- /dev/null
++++ b/tooling/ios/tests/workspace-folders-relocation.test.mjs
+@@ -0,0 +1,25 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { rootFromProfile } from '../../../runtime/ios/storage/relocate.mjs';
++
++const root = '/private/var/mobile/Containers/Data/Application/OLD/Library/Application Support/runtime/rootfs';
++const primary = root + '/root/workspace';
++
++function profile(workspaces, directory = primary, policy = primary) {
++  return [
++    { id: 'working-directory', config: { defaultDirectory: directory } },
++    { id: 'sandbox-policy', config: { workspaceRoot: policy } },
++    { insert: [{ id: 'ohos-subprocess', config: { workspaceRoots: workspaces } }] },
++  ];
++}
++
++test('legacy profile still uses its fixed internal workspace as relocation anchor', () => {
++  assert.equal(rootFromProfile(profile([primary])), root);
++});
++test('new external and shared directories cannot become relocation anchors', () => {
++  const extra = ['/private/var/mobile/folder', '/Documents/Shared'];
++  assert.equal(rootFromProfile(profile([primary, ...extra])), root);
++  assert.throws(() => rootFromProfile(profile([...extra, primary])), { code: 'ERR_IOS_RELOCATION_STATE' });
++  assert.throws(() => rootFromProfile(profile([])), { code: 'ERR_IOS_RELOCATION_STATE' });
++  assert.throws(() => rootFromProfile(profile([primary, ...extra], primary, extra[0])), { code: 'ERR_IOS_RELOCATION_STATE' });
++});

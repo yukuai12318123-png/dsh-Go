@@ -1,6 +1,6 @@
 workflows:
   ios-terminal-repair:
-    name: DSH Go iOS terminal test and unsigned IPA
+    name: DSH Go iOS workspace P0 test and unsigned IPA
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
@@ -29,17 +29,21 @@ workflows:
           exit "$status"
         }
         trap collect EXIT
-        # Use the exact source revision tested on GitHub, even though this config is a later commit.
-        # The checkout in Codemagic must contain the repair commit; fetch only if necessary.
-        base=41ea2d0534734fcdb0f74998e711e3dcae197121
+        # Isolated P0 test branch, pinned to the previously successful source.
+        base=86258e66eef922fdf3614dfca3338d64232ce91c
         if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
           git fetch --depth=1 origin "$base"
         fi
-        # Keep the loaded configuration present for the independent final check.
-        # Only this build configuration may differ from the pinned repair commit.
-        test "$(git diff --name-only "$base" HEAD)" = codemagic.yaml
+        test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' codemagic.yaml ios-workspace-p0.patch)"
+        printf '%s  %s\n' e370b711c367bf98dfd1861c4bb46af893d0b9700368497bcccebaac3bf8a314 ios-workspace-p0.patch | shasum -a 256 -c -
+        git apply --check --index ios-workspace-p0.patch
+        git apply --index ios-workspace-p0.patch
+        git diff --cached --check
+        python3 app/tool/l10n_merge.py --check
+        python3 -B tooling/ios/test-channel-contract.py
+        python3 tooling/check_docs_hygiene.py
         printf '%s  %s\n' 9d41e4b43e30547e6c0598d4a2f9c239344dc524b309df0c6736d7c05eb36bff .github/workflows/ios-terminal-overlay.zip | shasum -a 256 -c -
-        unzip -q -o .github/workflows/ios-terminal-overlay.zip
+        unzip -q -o .github/workflows/ios-terminal-overlay.zip -x docs/architecture.md
         # Correct the synthetic identity fixture: its previous cat had no newline,
         # so a successful PTY marker was joined to guest-ok and falsely rejected.
         # Preserve every original assertion and emit only allowlisted booleans.
@@ -401,6 +405,7 @@ workflows:
         printf "\n=== %s ===\n" 'Preflight the assembled terminal bridge with JIT disabled'
         "$node" --jitless tooling/ios/guest-tests/host-terminal-preflight.mjs "$RUNNER_TEMP/tree/files"
         # route/runtime need the patched DSH prefix; the routing job runs them.
+        "$node" --test tooling/ios/tests/workspace-folders-relocation.test.mjs
         "$node" --test tooling/ios/guest-tests/channel-cancel.test.mjs tooling/ios/guest-tests/suspended.test.mjs tooling/ios/guest-tests/guest-temp-alias.test.mjs
         python3 tooling/ios/guest-tests/test-crash-marker.py
 
@@ -499,6 +504,7 @@ workflows:
         cd app
         flutter pub get --enforce-lockfile
         flutter gen-l10n
+        flutter test test/runtime/ios_workspace_folders_test.dart test/remote/local_connection_test.dart
         )
 
         printf "\n=== %s ===\n" 'Archive and validate'
