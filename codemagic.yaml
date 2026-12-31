@@ -504,6 +504,15 @@ workflows:
         cd app
         flutter pub get --enforce-lockfile
         flutter gen-l10n
+        # The test bootstrap requires real Noto CJK fonts even for non-widget tests.
+        # macOS does not provide the Linux default font directory; use a pinned TTC release.
+        export DSH_TEST_FONT_DIR="$RUNNER_TEMP/test-fonts"
+        mkdir -p "$DSH_TEST_FONT_DIR"
+        for weight in Light Regular Bold; do
+          font="NotoSansCJK-$weight.ttc"
+          curl --fail --location --silent --show-error --retry 3 --connect-timeout 20 --max-time 180 -o "$DSH_TEST_FONT_DIR/$font" "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTC/$font"
+          python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); assert p.stat().st_size > 1000000 and p.open("rb").read(4) == b"ttcf", str(p)' "$DSH_TEST_FONT_DIR/$font"
+        done
         flutter test test/runtime/ios_workspace_folders_test.dart test/remote/local_connection_test.dart
         )
 
