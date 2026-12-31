@@ -354,6 +354,37 @@ workflows:
         replace(p, "for(const mode of ['deny','identity','osrelease','apkpath','pipeline','full','rootreadonly','rootdeny','rootallow','rootafter','exit','cancel','after'])session=await round(ready,mode,session);\n      await round(ready,'terminal',session);", "for(const mode of ['deny','identity','terminal','osrelease','apkpath','pipeline','full','rootreadonly','rootdeny','rootallow','rootafter','exit','cancel','after'])session=await round(ready,mode,session);")
         PYBRIDGE
 
+        # Codemagic's Mac image does not necessarily have a rustup toolchain.
+        # Install the official rustup bootstrap only when needed, check its
+        # published checksum, and use the repository's exact Rust version.
+        printf "\n=== %s ===\n" 'Preflight pinned Rust for the iOS native library'
+        export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+        export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+        export PATH="$CARGO_HOME/bin:$PATH"
+        if ! command -v rustup >/dev/null || ! command -v cargo >/dev/null; then
+          rustup_url=https://static.rust-lang.org/rustup/dist/aarch64-apple-darwin/rustup-init
+          curl -fsSL --retry 2 "$rustup_url" -o "$RUNNER_TEMP/rustup-init"
+          curl -fsSL --retry 2 "$rustup_url.sha256" -o "$RUNNER_TEMP/rustup-init.sha256"
+          rustup_hash="$(awk 'NR==1 {print $1}' "$RUNNER_TEMP/rustup-init.sha256")"
+          [[ "$rustup_hash" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$rustup_hash" "$RUNNER_TEMP/rustup-init" | shasum -a 256 -c -
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" --default-toolchain none --profile minimal --no-modify-path -y
+        fi
+        rust_version="$(python3 -c 'import tomllib; print(tomllib.load(open("tooling/ios/phone-self-runner/rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
+        [[ "$rust_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        rustup --version
+        rustup toolchain install "$rust_version" --profile minimal
+        rustup target add --toolchain "$rust_version" aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+        (
+          cd tooling/ios/phone-self-runner
+          cargo --version
+          test "$(rustc --version | awk '{print $2}')" = "$rust_version"
+          for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
+            rustup target list --installed | grep -Fx "$target"
+          done
+        )
+
         printf "\n=== %s ===\n" 'Prepare the engine'
         python3 --version
         log="$(mktemp)"
