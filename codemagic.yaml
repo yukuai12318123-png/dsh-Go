@@ -207,6 +207,153 @@ workflows:
                   console.log('identity checks (synthetic fixture): '+JSON.stringify(checks));''')
         PYTRACE
 
+        # Register all bridge RPCs together and prepare the non-JIT terminal helpers.
+        python3 - <<'PYBRIDGE'
+        from pathlib import Path
+        
+        def replace(p, before, after):
+            p=Path(p)
+            s=p.read_text()
+            assert s.count(before)==1, (p,before,s.count(before))
+            p.write_text(s.replace(before,after))
+        
+        # One metadata registration for the bridge's one package/face. Individual mount
+        # tests can still exercise standalone registration without the other service.
+        base='runtime/bridge/dsh-go-bridge/lib/'
+        replace(base+'agents/remote.js', 'onSessionEvent, phoneMcp } = {})', 'onSessionEvent, phoneMcp, registerMetadata = true } = {})')
+        replace(base+'agents/remote.js', "  ctx.inject(['typert'], registryCtx =>", "  if (registerMetadata) ctx.inject(['typert'], registryCtx =>")
+        replace(base+'terminals/mount.js', 'export function mountHostTerminals(ctx) {', 'export function mountHostTerminals(ctx, { registerMetadata = true } = {}) {')
+        replace(base+'terminals/mount.js', "  ctx.inject(['typert'], scope =>", "  if (registerMetadata) ctx.inject(['typert'], scope =>")
+        replace(base+'index.js', "import { mountAgentHost } from './agents/remote.js';", "import { mountAgentHost, AGENT_REMOTE_METADATA } from './agents/remote.js';")
+        replace(base+'index.js', "import { mountHostTerminals } from './terminals/mount.js';", "import { mountHostTerminals } from './terminals/mount.js';\nimport { HOST_TERMINAL_REMOTE_METADATA } from './terminals/remote.js';")
+        replace(base+'index.js', '  const agentHost = mountAgentHost(ctx, {\n', '  const agentHost = mountAgentHost(ctx, {\n    registerMetadata: false,\n')
+        replace(base+'index.js', '  const hostTerminals = mountHostTerminals(ctx);', '''  const hostTerminals = mountHostTerminals(ctx, { registerMetadata: false });
+          ctx.inject(['typert'], scope => {
+            scope.get('typert').register({
+              ...AGENT_REMOTE_METADATA,
+              invocations: [...AGENT_REMOTE_METADATA.invocations, ...HOST_TERMINAL_REMOTE_METADATA.invocations],
+            });
+          });''')
+        
+        # Mobile's --jitless Node cannot use the wasm-based TS converter. Transpile
+        # pinned controller sources on the build host, keeping the original archive
+        # members and all integrity checks, using sidecars only in the iOS runtime.
+        replace(base+'terminals/engine.js', "import * as nodeModule from 'node:module';", "import * as nodeModule from 'node:module';\nimport { readFileSync } from 'node:fs';")
+        replace(base+'terminals/engine.js', "      const { source } = next(url, { ...context, format: 'module' });", """      if (typeof WebAssembly === 'undefined') {
+                return { format: 'module', source: readFileSync(new URL(url + '.dsh-ios.js'), 'utf8'), shortCircuit: true };
+              }
+              const { source } = next(url, { ...context, format: 'module' });""")
+        p='tooling/ios/specialize-runtime.py'
+        replace(p, 'import shutil\n', 'import shutil\nimport subprocess\n')
+        replace(p, "    relocation.update(guest_overrides)\n", """    relocation.update(guest_overrides)
+            # Transform exactly the controller's manifest-verified TypeScript source,
+            # without changing pinned npm files or enabling JIT on the device.
+            terminal_src = 'node_modules/@deepseek-ai/dsh-api-terminal-controller/src/'
+            terminal_sources = [name for name in entries if name.startswith(terminal_src)
+                                and name.endswith('.ts') and not name.endswith('.d.ts')]
+            for name in sorted(terminal_sources):
+                data = (expanded / 'files' / name).read_bytes()
+                if entries[name]['sha256'] != composer.digest(data) or entries[name]['size'] != len(data):
+                    raise ValueError('iOS terminal source differs from shared manifest: ' + name)
+                converted = subprocess.run(['node', '--disable-warning=ExperimentalWarning', '--input-type=module', '-e',
+                    "import {readFileSync} from 'node:fs'; import {stripTypeScriptTypes} from 'node:module';"
+                    "process.stdout.write(stripTypeScriptTypes(readFileSync(0,'utf8'), {mode:'transform'}));"],
+                    input=data, stdout=subprocess.PIPE, check=True).stdout
+                relocation[name + '.dsh-ios.js'] = converted
+        """)
+        
+        # Actual compiled artifact preflight, using the registry, gateway, and peer
+        # packages from the archive. Does not spawn a shell or use account data.
+        p = Path('tooling/ios/guest-tests/host-terminal-preflight.mjs')
+        p.write_text("""import assert from 'node:assert/strict';
+        import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+        import { tmpdir } from 'node:os';
+        import { join, resolve } from 'node:path';
+        import { pathToFileURL } from 'node:url';
+        import { randomUUID } from 'node:crypto';
+        import test from 'node:test';
+        
+        const prefix = resolve(process.argv[2]);
+        const base = join(prefix, 'node_modules/@deepseek-ai');
+        const bridge = join(prefix, 'runtime/bridge/dsh-go-bridge/lib');
+        const load = name => import(pathToFileURL(join(base, name, 'lib/index.js')).href);
+        const fromBridge = name => import(pathToFileURL(join(bridge, name)).href);
+        
+        test('assembled iOS terminal loads without JIT or WebAssembly', async () => {
+          assert.equal(typeof WebAssembly, 'undefined');
+          const { loadTerminalEngine } = await fromBridge('terminals/engine.js');
+          const helpers = await loadTerminalEngine(join(base, 'dsh/package.json'));
+          assert.ok(helpers, 'precompiled terminal helpers failed to load with JIT disabled');
+          assert.deepEqual(Object.keys(helpers).sort(), ['BrowserTerminal','TerminalRetention','discoverShells','resolveShell']);
+        });
+        
+        test('assembled bridge routes both remote families and rejects non-owner terminal access', { timeout: 15000 }, async t => {
+          const home = await mkdtemp(join(tmpdir(), 'terminal-registration-'));
+          const previous = process.env.DSH_HOME;
+          process.env.DSH_HOME = home;
+          let ctx, owner, guest;
+          t.after(async () => {
+            try { await guest?.dispose(); await owner?.dispose(); await ctx?.fiber.dispose(); }
+            finally {
+              if (previous === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = previous;
+              await rm(home, { recursive: true, force: true });
+            }
+          });
+          const profile = join(home, 'main.json');
+          await writeFile(profile, JSON.stringify(['dsh-typert-registry', 'dsh-api-remote-access', 'dsh-client-connection', 'dsh-api-gateway']
+            .map(name => ({ id: name, name: pathToFileURL(join(base, name, 'lib/index.js')).href }))));
+          const { boot } = await load('dsh-app-boot');
+          ctx = await boot('dsh', profile, [], host => host.provide('profileContext', {
+            dir: home, installAnchor: join(base, 'dsh/package.json'),
+          }));
+          await ctx.plugin(await fromBridge('index.js'), {persist:false});
+          const { AGENT_REMOTE_METADATA } = await fromBridge('agents/remote.js');
+          const { HOST_TERMINAL_REMOTE_METADATA } = await fromBridge('terminals/remote.js');
+          const endpoints = [...AGENT_REMOTE_METADATA.invocations, ...HOST_TERMINAL_REMOTE_METADATA.invocations]
+            .map(d => d.namespace + '/' + d.method);
+          const registry = ctx.get('typert');
+          const deadline = Date.now() + 3000;
+          while (endpoints.some(e => !registry.local.get(e)) && Date.now() < deadline) await new Promise(r => setTimeout(r, 20));
+          assert.deepEqual(endpoints.filter(e => !registry.local.get(e)), [], 'bridge remote registrations missing');
+          ctx.get('remoteAccess').registerPolicy('synthetic-guest', { bindings: () => [{
+            resource: {kind:'global'}, role:{name:'terminal-fixture',resource:'global',actions:['hostTerminal/capabilities']},
+          }] });
+          const { Peer } = await load('dsh-client-connection');
+          owner = new Peer(ctx, { principal: { kind:'owner' } });
+          guest = new Peer(ctx, { principal: { kind:'synthetic-guest' } });
+          const shared = ctx.get('connection').createSharedFetchHandler('/api');
+          async function call(peer) {
+            const rpcId = randomUUID(), endpoint = 'hostTerminal/capabilities';
+            const response = await shared.fetch(new Request('http://127.0.0.1/api/' + endpoint, {
+              method:'POST', headers:{'content-type':'application/json'},
+              body:JSON.stringify({type:'client-request',rpcId,method:endpoint,payload:{args:{}}}),
+            }), peer);
+            assert.equal(response.status, 200, 'terminal RPC not claimed');
+            const wire = await response.json();
+            assert.equal(wire.rpcId,rpcId);
+            assert.equal(wire.type,'server-response');
+            return wire.result;
+          }
+          // No native guest in the preflight: false is the correct capability here.
+          assert.deepEqual(await call(owner), {ok:true,value:{hostTerminal:false}});
+          const denied = await call(guest);
+          assert.equal(denied.ok,false);
+          assert.equal(denied.error.code,'owner-required');
+        });
+        """)
+        
+        # Early simulator bridge route checks distinguish missing plugin/namespace from
+        # manager availability; only fixed diagnostics, no tokens or response bodies.
+        p='tooling/ios/engine-smoke/guest-drive.mjs'
+        replace(p, "          assert.equal((await rpc('hostTerminal/capabilities')).hostTerminal, true);", """          const bridge = await exchange(new URL('/dsh-go/v1/capabilities', ready.baseUrl), {cookie});
+                  let bridgeTerminal = false;
+                  try { bridgeTerminal = JSON.parse(bridge.text).capabilities.includes('host-terminal'); } catch {}
+                  console.log('bridge capability probe (synthetic fixture): '+JSON.stringify({status:bridge.status,hostTerminal:bridgeTerminal}));
+                  assert.equal((await rpc('hostTerminal/capabilities')).hostTerminal, true, 'guest host terminal manager unavailable');""")
+        # Probe after the identity fixture, rather than waiting for the other scenarios.
+        replace(p, "for(const mode of ['deny','identity','osrelease','apkpath','pipeline','full','rootreadonly','rootdeny','rootallow','rootafter','exit','cancel','after'])session=await round(ready,mode,session);\n      await round(ready,'terminal',session);", "for(const mode of ['deny','identity','terminal','osrelease','apkpath','pipeline','full','rootreadonly','rootdeny','rootallow','rootafter','exit','cancel','after'])session=await round(ready,mode,session);")
+        PYBRIDGE
+
         printf "\n=== %s ===\n" 'Prepare the engine'
         python3 --version
         log="$(mktemp)"
@@ -218,6 +365,10 @@ workflows:
 
         printf "\n=== %s ===\n" 'Check guest suspension and cancellation contracts'
         node="$(ls -d "$DSH_IOS_ENGINE_WORK"/node-v*-darwin-arm64/bin/node)"
+        mkdir -p "$RUNNER_TEMP/tree"
+        unzip -q app/ios/Engine/runtime.zip 'files/*' -d "$RUNNER_TEMP/tree"
+        printf "\n=== %s ===\n" 'Preflight the assembled terminal bridge with JIT disabled'
+        "$node" --jitless tooling/ios/guest-tests/host-terminal-preflight.mjs "$RUNNER_TEMP/tree/files"
         # route/runtime need the patched DSH prefix; the routing job runs them.
         "$node" --test tooling/ios/guest-tests/channel-cancel.test.mjs tooling/ios/guest-tests/suspended.test.mjs tooling/ios/guest-tests/guest-temp-alias.test.mjs
         python3 tooling/ios/guest-tests/test-crash-marker.py
@@ -266,8 +417,6 @@ workflows:
         xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator             tooling/ios/engine-smoke/smoke.c -o "$RUNNER_TEMP/smoke"
 
         printf "\n=== %s ===\n" 'Run a round on the simulator'
-        mkdir -p "$RUNNER_TEMP/tree"
-        unzip -q app/ios/Engine/runtime.zip 'files/*' -d "$RUNNER_TEMP/tree"
         node="$(ls -d "$DSH_IOS_ENGINE_WORK"/node-v*-darwin-arm64/bin/node)"
         "$node" tooling/ios/guest-tests/suspended-routing.mjs "$RUNNER_TEMP/tree/files/runtime/ohos/process/build/just-bash/index.js"
         udid="$(python3 tooling/ios/engine-smoke/pick-simulator.py)"
