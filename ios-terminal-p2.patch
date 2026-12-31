@@ -1,0 +1,216 @@
+diff --git a/app/ios/Runner/EngineChannel.swift b/app/ios/Runner/EngineChannel.swift
+index f80f108..bc2ee34 100644
+--- a/app/ios/Runner/EngineChannel.swift
++++ b/app/ios/Runner/EngineChannel.swift
+@@ -1224,6 +1224,9 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+       let linuxDirectory = EngineChannel.prepared(filesDirectory.appendingPathComponent("linux-tools", isDirectory: true))
+       excludeFromBackup(linuxDirectory)
+       let linuxStartup = GuestStartupState(installer: linux, kernel: NativeGuestKernelAccess.shared)
++      if linuxStartup.installed {
++        _ = appendLog("[dsh-ios-guest] native-pty=\(NativeGuestKernelAccess.shared.ptyRevision)", stream: "system")
++      }
+       _ = appendLog("[dsh-ios-guest] installed=\(linuxStartup.installed) available=\(linuxStartup.available) suspended=\(linuxStartup.suspended).", stream: "system")
+       if let failure = linuxStartup.failure {
+         // A storage/protocol failure disables guest admission while the ordinary
+diff --git a/app/ios/Runner/GuestKernelAccess.swift b/app/ios/Runner/GuestKernelAccess.swift
+index b487d5e..c139198 100644
+--- a/app/ios/Runner/GuestKernelAccess.swift
++++ b/app/ios/Runner/GuestKernelAccess.swift
+@@ -51,6 +51,15 @@ final class NativeGuestKernelAccess: GuestKernelAccess {
+     return value
+   }
+ 
++  /// Read-only identity of the loaded native framework for device diagnostics.
++  var ptyRevision: String {
++    guard let handle = symbols().handle,
++          let symbol = dlsym(handle, "dsh_guest_pty_revision") else { return "legacy-or-unavailable" }
++    typealias Revision = @convention(c) () -> UnsafePointer<CChar>?
++    let read = unsafeBitCast(symbol, to: Revision.self)
++    return read().map { String(cString: $0) } ?? "unknown"
++  }
++
+   var available: Bool {
+     let value = symbols()
+     guard let status = value.status, value.begin != nil, value.end != nil else { return false }
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 3223621..907878d 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -256,6 +256,8 @@ OpenAI 官方登录（`openai-siwc`）由 `app/assets/engine/auth/siwc/provider.
+ 
+ `dsh_host_start_with_workspaces` 接受额外目录，`Host::Start` 在 iOS 才允许多个互不重叠的根且拒绝受保护目录；原内部 workspace 仍是固定主根。会话选择额外根后，现有虚拟 shell / iSH guest 仍按该会话的工作区做边界检查，不挂载整机。Flutter 添加工作区或引擎页的「添加工作区」通过本机 DSH registry 注册，原生与内嵌网页共享登记结果。现阶段不提供外部 File Provider 离线下载保证、iCloud 同步、路径搬迁自动重新绑定或后台永久驻留保证。
+ 
++本机 iOS Linux 的 PTY 设备由原生 guest owner 在内核初始化及下一任务只读策略生效前维护：仅在私有 fakefs 根内补建缺失的 /dev/tty、/dev/ptmx，不覆盖其他类型的节点，也不放宽 Agent 的系统盘写入授权。模拟器回归在独立的临时 Linux 安装内删除设备后验证自动恢复及只读保护，真机 IPA 另验证 native PTY revision 和运行时归档一致性；最终交互需真机验收。
++
+ ## 4. 架构护栏、生成链与 CI 分工
+ 
+ ### 4.1 六条架构硬护栏
+diff --git a/runtime/ios/guest/native/guest_backend.c b/runtime/ios/guest/native/guest_backend.c
+index f28cdb8..ac6765a 100644
+--- a/runtime/ios/guest/native/guest_backend.c
++++ b/runtime/ios/guest/native/guest_backend.c
+@@ -19,6 +19,7 @@
+ #include <fcntl.h>
+ #include <limits.h>
+ #include <pthread.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/stat.h>
+@@ -49,6 +50,8 @@ static int host_error(int e) {
+     case _EEXIST: return EEXIST;
+     case _EBUSY: return EBUSY;
+     case _EINVAL: return EINVAL;
++    case _EROFS: return EROFS;
++    case _ENODEV: return ENODEV;
+     default: return EIO;
+   }
+ }
+@@ -63,9 +66,7 @@ static int guest_dir(const char *path) {
+ static int prepare_devices(void) {
+   static const struct { const char *path; unsigned major, minor; } devices[] = {
+     {"/dev/null", MEM_MAJOR, DEV_NULL_MINOR}, {"/dev/zero", MEM_MAJOR, DEV_ZERO_MINOR},
+-    {"/dev/random", MEM_MAJOR, DEV_RANDOM_MINOR}, {"/dev/urandom", MEM_MAJOR, DEV_URANDOM_MINOR},
+-    {"/dev/tty", TTY_ALTERNATE_MAJOR, DEV_TTY_MINOR},
+-    {"/dev/ptmx", TTY_ALTERNATE_MAJOR, DEV_PTMX_MINOR}
++    {"/dev/random", MEM_MAJOR, DEV_RANDOM_MINOR}, {"/dev/urandom", MEM_MAJOR, DEV_URANDOM_MINOR}
+   };
+   for (size_t i = 0; i < sizeof devices / sizeof devices[0]; ++i) {
+     int e = generic_mknodat(AT_PWD, devices[i].path, S_IFCHR | 0666,
+@@ -74,6 +75,52 @@ static int prepare_devices(void) {
+   }
+   return 0;
+ }
++// The archived framework and device logs expose the native revision, not
++// only the unrelated JavaScript runtime version.
++__attribute__((visibility("default")))
++const char *dsh_guest_pty_revision(void) { return "dsh-ios-pty-v2"; }
++
++// The backend gate is held, no guest threads run, and the private fakefs root
++// is writable for trusted maintenance. Never create a node through a guest
++// symlink or outside that root. Existing non-device entries are not deleted.
++static int terminal_device_root(const char *path) {
++  struct mount *mount = mount_find(path);
++  int safe = mount && mount == current->fs->root->mount && mount->fs == &fakefs;
++  if (mount) mount_release(mount);
++  return safe;
++}
++static int prepare_terminal_devices(void) {
++  struct statbuf st;
++  int e = generic_statat(AT_PWD, "/dev", &st, false);
++  if (e) return host_error(e);
++  if (!S_ISDIR(st.mode) || !terminal_device_root("/dev")) return EPERM;
++  static const struct { const char *path; unsigned minor; } devices[] = {
++    {"/dev/tty", DEV_TTY_MINOR}, {"/dev/ptmx", DEV_PTMX_MINOR}
++  };
++  unsigned created = 0;
++  for (size_t i = 0; i < sizeof devices / sizeof devices[0]; ++i) {
++    const char *path = devices[i].path;
++    if (!terminal_device_root(path)) return EPERM;
++    e = generic_statat(AT_PWD, path, &st, false);
++    if (e == _ENOENT) {
++      e = generic_mknodat(AT_PWD, path, S_IFCHR | 0666,
++                          dev_make(TTY_ALTERNATE_MAJOR, devices[i].minor));
++      if (e) return host_error(e);
++      ++created;
++      e = generic_statat(AT_PWD, path, &st, false);
++    }
++    if (e) return host_error(e);
++    if (!S_ISCHR(st.mode)) return ENODEV;
++  }
++  if (created) fprintf(stderr, "[dsh-ios-guest] pty-devices-created=%u\n", created);
++  return 0;
++}
++static int ensure_terminal_devices(void) {
++  int e = prepare_terminal_devices();
++  if (e) fprintf(stderr, "[dsh-ios-guest] pty-devices-error=%d\n", e);
++  return e;
++}
++
+ int dsh_guest_initialize(const struct dsh_guest_options *options) {
+   if (!options || !options->root || !options->protected_paths ||
+       !options->protected_count || options->protected_count > 128) return EINVAL;
+@@ -162,6 +209,7 @@ int dsh_guest_initialize(const struct dsh_guest_options *options) {
+   if (!e) e = prepare_devices();
+   if (!e) e = host_error(do_mount(&procfs, "proc", "/proc", "", 0));
+   if (!e) e = host_error(do_mount(&devptsfs, "devpts", "/dev/pts", "", 0));
++  if (!e) e = ensure_terminal_devices();
+   if (!e) {
+     threads = dsh_job_threads_new();
+     if (!threads) e = errno;
+@@ -295,7 +343,12 @@ int dsh_guest_start_with_permissions(const struct dsh_guest_request *request,
+   // READY so the caller can retry after the network/configuration is repaired.
+   if (!e) {
+     current = supervisor;
+-    e = dsh_dns_sync();
++    // Also repair older installations and nodes removed by a separately
++    // approved root-disk job, before applying the next job's read-only policy.
++    e = ensure_terminal_devices();
++    if (!e) {
++      e = dsh_dns_sync();
++    }
+   }
+   // Trusted DNS maintenance finishes before the guest's readonly epoch.
+   if (!e) e = root_readonly(!root_writable);
+diff --git a/tooling/ios/check-archive.sh b/tooling/ios/check-archive.sh
+index 1bd3c37..7886250 100755
+--- a/tooling/ios/check-archive.sh
++++ b/tooling/ios/check-archive.sh
+@@ -41,6 +41,25 @@ for name in DshNodeHost DshFlock DshRequireBuiltin DshGuest DshGuestBridge; do
+   [ -f "$frameworks/$name.framework/$name" ] || fail "the engine needs $name.framework/$name"
+ done
+ guest="$frameworks/DshGuest.framework"
++# The simulator and the signed-device archive are distinct builds. Refuse an
++# IPA with an old/missing native PTY repair or an unrelated runtime archive.
++for item in "$guest/DshGuest" "$frameworks/DshGuestBridge.framework/DshGuestBridge"; do
++  if [ -f "$item" ]; then
++    xcrun vtool -show-build "$item" >"$log" 2>&1 \
++      && grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' "$log" \
++      || fail "not an iPhoneOS framework: $(basename "$item")"
++  fi
++done
++if [ -f "$guest/DshGuest" ]; then
++  strings "$guest/DshGuest" >"$log"
++  grep -Fxq 'dsh-ios-pty-v2' "$log" || fail 'device DshGuest is missing the PTY maintenance revision'
++  xcrun nm -gU "$guest/DshGuest" >"$log" 2>&1
++  grep -Eq '[[:space:]]_dsh_guest_pty_revision$' "$log" || fail 'device DshGuest does not export the PTY revision'
++fi
++cmp -s app/ios/Engine/runtime.zip "$app/dsh-runtime/runtime.zip" \
++  || fail 'archived runtime.zip differs from the engine tested by CI'
++[ "$failed" -ne 0 ] || note 'archive PTY' 'verified device SDK, native PTY revision, and runtime archive identity'
++
+ for name in DshGuest DshGuestBridge; do
+   if [ -f "$frameworks/$name.framework/$name" ]; then
+     lipo "$frameworks/$name.framework/$name" -verify_arch arm64 || fail "$name has no arm64 slice"
+diff --git a/tooling/ios/engine-smoke/guest-drive.mjs b/tooling/ios/engine-smoke/guest-drive.mjs
+index f7f4608..e2d8039 100644
+--- a/tooling/ios/engine-smoke/guest-drive.mjs
++++ b/tooling/ios/engine-smoke/guest-drive.mjs
+@@ -317,10 +317,12 @@ async function main() {
+         if(mode==='rootreadonly'||mode==='rootafter') {
+           assert.match(text,/Read-only file system/i);
+           assert.match(text,mode==='rootreadonly'?/root-readonly/:/root-readonly-again/);
++          if(mode==='rootafter')assert.match(text,/^guest-pty-recovered\r?$/m);
+           assert.equal(results[0].data.message.isError,false);
+         }
+         if(mode==='rootallow') {
+           assert.match(text,/approved/);assert.equal(results[0].data.message.isError,false);
++          assert.match(text,/^pty-nodes-removed\r?$/m);
+         }
+         if(mode==='exit')assert.match(text,/\[exit code: 7\]/);
+         if(mode==='after')assert.match(text,/guest-after-cancel/);
+diff --git a/tooling/ios/engine-smoke/guest-model.mjs b/tooling/ios/engine-smoke/guest-model.mjs
+index 8f417e3..96e2bcf 100644
+--- a/tooling/ios/engine-smoke/guest-model.mjs
++++ b/tooling/ios/engine-smoke/guest-model.mjs
+@@ -15,8 +15,8 @@ export async function startGuestModel(workspace) {
+     full: 'apk --version',
+     rootreadonly: "/bin/sh -c 'if printf forbidden > /etc/dsh-smoke-root; then exit 91; fi; test ! -e /etc/dsh-smoke-root && printf root-readonly'",
+     rootdeny: "/bin/sh -c 'printf forbidden > /etc/dsh-smoke-root'",
+-    rootallow: "/bin/sh -c 'test ! -e /etc/dsh-smoke-root && printf approved > /etc/dsh-smoke-root && cat /etc/dsh-smoke-root'",
+-    rootafter: "/bin/sh -c 'test \"$(cat /etc/dsh-smoke-root)\" = approved || exit 92; if printf forbidden >> /etc/dsh-smoke-root; then exit 93; fi; test \"$(cat /etc/dsh-smoke-root)\" = approved && printf root-readonly-again'",
++    rootallow: "/bin/sh -c 'test ! -e /etc/dsh-smoke-root && printf approved > /etc/dsh-smoke-root && cat /etc/dsh-smoke-root && rm -f /dev/ptmx /dev/tty && test ! -e /dev/ptmx && test ! -e /dev/tty && printf \"\\npty-nodes-removed\\n\"'",
++    rootafter: "/bin/sh -c 'test \"$(cat /etc/dsh-smoke-root)\" = approved || exit 92; if printf forbidden >> /etc/dsh-smoke-root; then exit 93; fi; test \"$(cat /etc/dsh-smoke-root)\" = approved && printf \"root-readonly-again\\n\" || exit 96; test -c /dev/tty && test -c /dev/ptmx || exit 97; (exec 3<>/dev/ptmx && test -t 3) || exit 98; printf \"guest-pty-recovered\\n\"'",
+     identity: "/bin/sh -c 'uname -a; cat /etc/alpine-release; printf guest-ok > \"/workspace/中文 标记.txt\"; cat \"/workspace/中文 标记.txt\"; test -c /dev/tty && test -c /dev/ptmx || exit 94; (exec 3<>/dev/ptmx && test -t 3) || exit 95; printf \"guest-pty-open-ok\\n\"; if command -v python3 >/dev/null; then printf python3=present:; python3 -c \"print(1+1)\"; else printf \"python3=absent\\n\"; fi'",
+     exit: "/bin/sh -c 'printf exit > /workspace/exit-marker; exit 7'",
+     cancel: "/bin/sh -c ': > /workspace/heartbeat; printf ready > /workspace/ready; while :; do printf x >> /workspace/heartbeat; sleep 0.1; done'",

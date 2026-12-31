@@ -1,6 +1,6 @@
 workflows:
   ios-terminal-repair:
-    name: DSH Go iOS terminal P1 test and unsigned IPA
+    name: DSH Go iOS terminal P2 test and unsigned IPA
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
@@ -34,7 +34,7 @@ workflows:
         if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
           git fetch --depth=1 origin "$base"
         fi
-        test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' codemagic.yaml ios-terminal-p1.patch ios-workspace-p0.patch)"
+        test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' codemagic.yaml ios-terminal-p1.patch ios-terminal-p2.patch ios-workspace-p0.patch)"
         printf '%s  %s\n' e370b711c367bf98dfd1861c4bb46af893d0b9700368497bcccebaac3bf8a314 ios-workspace-p0.patch | shasum -a 256 -c -
         git apply --check --index ios-workspace-p0.patch
         git apply --index ios-workspace-p0.patch
@@ -48,6 +48,10 @@ workflows:
         printf '%s %s\n' 69f14a68d36e6b606c5cabc119d90c24b3320c7cab0b104c25d6fe3d8064eea4 ios-terminal-p1.patch | shasum -a 256 -c -
         git apply --check ios-terminal-p1.patch
         git apply ios-terminal-p1.patch
+        # P2: maintain guest PTY nodes without weakening the job write policy.
+        printf '%s %s\n' 9e4ba4c8589ef9223ac81b8fd8245df0d8aff16b29780fe608d7730bdfb65ace ios-terminal-p2.patch | shasum -a 256 -c -
+        git apply --check ios-terminal-p2.patch
+        git apply ios-terminal-p2.patch
         python3 tooling/check_docs_hygiene.py
         # Correct the synthetic identity fixture: its previous cat had no newline,
         # so a successful PTY marker was joined to guest-ok and falsely rejected.
