@@ -1,0 +1,525 @@
+diff --git a/app/ios/Runner/EngineChannel.swift b/app/ios/Runner/EngineChannel.swift
+index 481e39d..f80f108 100644
+--- a/app/ios/Runner/EngineChannel.swift
++++ b/app/ios/Runner/EngineChannel.swift
+@@ -1224,6 +1224,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+       let linuxDirectory = EngineChannel.prepared(filesDirectory.appendingPathComponent("linux-tools", isDirectory: true))
+       excludeFromBackup(linuxDirectory)
+       let linuxStartup = GuestStartupState(installer: linux, kernel: NativeGuestKernelAccess.shared)
++      _ = appendLog("[dsh-ios-guest] installed=\(linuxStartup.installed) available=\(linuxStartup.available) suspended=\(linuxStartup.suspended).", stream: "system")
+       if let failure = linuxStartup.failure {
+         // A storage/protocol failure disables guest admission while the ordinary
+         // engine remains usable. Do not log the private path or record contents.
+diff --git a/app/lib/state/terminal_state.dart b/app/lib/state/terminal_state.dart
+index 6d91108..18ef5f1 100644
+--- a/app/lib/state/terminal_state.dart
++++ b/app/lib/state/terminal_state.dart
+@@ -18,10 +18,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ import 'package:xterm/xterm.dart' show Terminal;
+ 
++import '../diagnostics/app_error_log.dart';
+ import '../l10n/l10n.dart';
+ import '../root/root_terminal_backend.dart';
+ import '../runtime/container_paths.dart';
++import 'android_features.dart' show operatingSystemProvider;
+ import 'connection_state.dart';
++import 'hosts_state.dart' show activeHostProvider;
+ import 'root_state.dart';
+ 
+ // ── Backend seam ─────────────────────────────────────────────────────────────
+@@ -255,6 +258,24 @@ abstract final class TerminalCopy {
+   static String get rootDenied => appL10n.rootTerminalDenied;
+   static String get rootRevoked => appL10n.rootTerminalRevokedTitle;
+ 
++  // Stable diagnostic codes only: never surface raw error messages, paths,
++  // auth material, or shell output from the local engine.
++  static String diagnosticCode(Object error) => switch (error) {
++    DshRemoteException(:final code, :final details) => [
++      code,
++      details['stage'],
++      details['reason'],
++      if (details['exitCode'] is int) 'exit=${details['exitCode']}',
++    ].whereType<String>().where((s) => RegExp(r'^[A-Za-z0-9_./=-]{1,80}$').hasMatch(s)).join(' / '),
++    DshHttpException(:final statusCode) => 'HTTP-$statusCode',
++    ParallelWaitError(:final errors) => switch (errors) {
++      (final dart_async.AsyncError? a, final dart_async.AsyncError? b) =>
++        [a?.error, b?.error].nonNulls.map(diagnosticCode).toSet().join(' / '),
++      _ => 'ParallelWaitError',
++    },
++    _ => error.runtimeType.toString(),
++  };
++
+   /// A Remote Host whose owner switched the terminal off in its local Remote
+   /// settings (ds-harness-remote `TERMINAL_DISABLED`); only they can turn it on.
+   /// Also inside the [ParallelWaitError] of the first load's `(a, b).wait`.
+@@ -377,6 +398,15 @@ class TerminalWorkspace extends Notifier<TerminalWorkspaceState> {
+ 
+   bool _stale(int epoch) => epoch != _epoch || !ref.mounted;
+ 
++  String _failureMessage(String message, String stage, Object error, StackTrace stack) {
++    if (sessionId != hostTerminalOwner ||
++        ref.read(operatingSystemProvider) != 'ios' ||
++        !ref.read(activeHostProvider).isLocal) return message;
++    final code = TerminalCopy.diagnosticCode(error);
++    appErrorLog.record(AppErrorSource.session, 'iOS host terminal $stage: $code', stack);
++    return '$message\n[$stage: $code]';
++  }
++
+   // ── Loading ──
+ 
+   /// Where new terminals of the Host's own start unless told otherwise: the
+@@ -416,10 +446,10 @@ class TerminalWorkspace extends Notifier<TerminalWorkspaceState> {
+         }
+       }
+       if (tabs.isEmpty) await newTerminal();
+-    } on Object catch (error) {
++    } on Object catch (error, stack) {
+       if (_stale(epoch)) return;
+       final message = TerminalCopy.isDisabledOnHost(error) ? TerminalCopy.disabledOnHost : TerminalCopy.offline;
+-      state = state.copyWith(loading: false, error: message);
++      state = state.copyWith(loading: false, error: _failureMessage(message, 'load', error, stack));
+     }
+   }
+ 
+@@ -643,7 +673,7 @@ class TerminalWorkspace extends Notifier<TerminalWorkspaceState> {
+       if (_stale(epoch) || !_links.containsKey(id)) return;
+       _update(id, (t) => t.copyWith(info: info, title: info.title));
+       _connect(id);
+-    } on DshRemoteException catch (error) {
++    } on DshRemoteException catch (error, stack) {
+       if (_stale(epoch)) return;
+       final message = switch (error.code) {
+         'terminal/limit-reached' => TerminalCopy.limit,
+@@ -652,10 +682,12 @@ class TerminalWorkspace extends Notifier<TerminalWorkspaceState> {
+         'root/rootPluginRequired' || 'root/safeMode' || 'root/runtimeMaintenance' => TerminalCopy.rootRevoked,
+         _ => TerminalCopy.startFailed,
+       };
+-      _update(id, (t) => t.copyWith(phase: TerminalPhase.failed, message: message));
+-    } on Object {
++      final detail = _failureMessage(message, 'create', error, stack);
++      _update(id, (t) => t.copyWith(phase: TerminalPhase.failed, message: detail));
++    } on Object catch (error, stack) {
+       if (_stale(epoch)) return;
+-      _update(id, (t) => t.copyWith(phase: TerminalPhase.failed, message: TerminalCopy.offline));
++      final detail = _failureMessage(TerminalCopy.offline, 'create', error, stack);
++      _update(id, (t) => t.copyWith(phase: TerminalPhase.failed, message: detail));
+     }
+   }
+ 
+diff --git a/app/lib/ui/chat/chat_screen.dart b/app/lib/ui/chat/chat_screen.dart
+index d602295..e95b1b6 100644
+--- a/app/lib/ui/chat/chat_screen.dart
++++ b/app/lib/ui/chat/chat_screen.dart
+@@ -32,6 +32,7 @@ import '../remote/agents_page.dart' show AgentsPage;
+ import '../speech/voice_call_page.dart';
+ import '../../state/agents_state.dart' show subagentParentProvider;
+ import '../../state/attachments.dart';
++import '../../state/android_features.dart' show operatingSystemProvider;
+ import '../../state/balance_state.dart';
+ import '../../state/chat_error_text.dart';
+ import '../../state/chat_state.dart';
+@@ -1691,7 +1692,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+           case 'features':
+             await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AllFeaturesPage()));
+           case 'terminal':
+-            await openTerminal(context, ref, sessionId: ref.read(currentSessionProvider));
++            final sessionId = ref.read(currentSessionProvider);
++            final localIos = ref.read(operatingSystemProvider) == 'ios' && ref.read(activeHostProvider).isLocal;
++            final folder = sessionId == null && localIos
++                ? (ref.read(selectedWorkspaceProvider) ?? ref.read(recentWorkspaceForNewChatProvider))?.path
++                : null;
++            await openTerminal(context, ref, sessionId: sessionId, cwd: folder);
+           case 'export':
+             final sessionId = ref.read(currentSessionProvider);
+             if (sessionId == null) {
+diff --git a/app/lib/ui/terminal/terminal_open.dart b/app/lib/ui/terminal/terminal_open.dart
+index 071a187..4a560d7 100644
+--- a/app/lib/ui/terminal/terminal_open.dart
++++ b/app/lib/ui/terminal/terminal_open.dart
+@@ -37,12 +37,20 @@ Future<void> openTerminal(
+   final folder = cwd == null || cwd.isEmpty ? null : cwd;
+   final typed = command == null || command.isEmpty ? null : command;
+   final localIos = ref.read(operatingSystemProvider) == 'ios' && ref.read(activeHostProvider).isLocal;
+-  if (sessionId == null || localIos) {
++  // The iOS session PTY is unavailable; a negative (or racing) Host probe
++  // must not send the user back to that backend.
++  if (localIos) {
++    final sessionFolder = sessionId == null
++        ? null
++        : ref.read(sessionsProvider).value?.where((s) => s.sessionId == sessionId).firstOrNull?.cwd;
++    unawaited(navigator.push(TerminalPage.route(hostTerminalOwner, input: typed, cwd: folder ?? sessionFolder)));
++    return;
++  }
++  if (sessionId == null) {
+     final onHost = await ref.read(hostTerminalsProvider.future).catchError((Object _) => false);
+     if (!navigator.mounted) return;
+     if (onHost) {
+-      final sessionFolder = sessionId == null ? null : ref.read(sessionsProvider).value?.where((s) => s.sessionId == sessionId).firstOrNull?.cwd;
+-      unawaited(navigator.push(TerminalPage.route(hostTerminalOwner, input: typed, cwd: folder ?? sessionFolder)));
++      unawaited(navigator.push(TerminalPage.route(hostTerminalOwner, input: typed, cwd: folder)));
+       return;
+     }
+   }
+diff --git a/app/lib/ui/terminal/terminal_page.dart b/app/lib/ui/terminal/terminal_page.dart
+index 6c556ba..ac4634c 100644
+--- a/app/lib/ui/terminal/terminal_page.dart
++++ b/app/lib/ui/terminal/terminal_page.dart
+@@ -4,7 +4,7 @@
+ 
+ import 'dart:async';
+ 
+-import 'package:dsh_client/dsh_client.dart' show RuntimeSupport, TerminalShell;
++import 'package:dsh_client/dsh_client.dart' show RuntimeSupport, TerminalShell, hostTerminalOwner;
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+@@ -15,6 +15,7 @@ import '../../state/android_features.dart';
+ import '../../state/connection_state.dart';
+ import '../../state/hosts_state.dart';
+ import '../../state/runtime_capabilities_state.dart';
++import '../../state/sessions_state.dart' show sessionsProvider;
+ import '../../state/terminal_state.dart';
+ import '../common/app_dialog.dart';
+ import '../common/app_sheet.dart';
+@@ -71,16 +72,24 @@ class _TerminalPageState extends ConsumerState<TerminalPage> {
+   final _modifiers = TerminalModifiers();
+   final _screen = GlobalKey<TerminalScreenState>();
+   late final AppLifecycleListener _lifecycle;
++  late final String _owner;
+ 
+   NotifierProvider<TerminalWorkspace, TerminalWorkspaceState> get _provider =>
+-      terminalWorkspaceProvider(widget.sessionId);
++      terminalWorkspaceProvider(_owner);
+ 
+   @override
+   void initState() {
+     super.initState();
++    final localIos = widget.sessionId != rootTerminalOwner &&
++        ref.read(operatingSystemProvider) == 'ios' &&
++        ref.read(activeHostProvider).isLocal;
++    _owner = localIos ? hostTerminalOwner : widget.sessionId;
+     _lifecycle = AppLifecycleListener(onResume: () => ref.read(_provider.notifier).reconnectAll());
+     final input = widget.input;
+-    final cwd = widget.cwd;
++    final sessionFolder = widget.cwd == null && localIos && widget.sessionId != hostTerminalOwner
++        ? ref.read(sessionsProvider).value?.where((s) => s.sessionId == widget.sessionId).firstOrNull?.cwd
++        : null;
++    final cwd = widget.cwd ?? sessionFolder;
+     if (input != null || cwd != null) {
+       ref.read(_provider.notifier).startIn = cwd;
+       // Its own terminal: the one the page made because there was none, one
+@@ -295,7 +304,7 @@ class _TerminalPageState extends ConsumerState<TerminalPage> {
+       body = TerminalCardFrame(
+         child: TerminalScreen(
+           key: _screen,
+-          sessionId: widget.sessionId,
++          sessionId: _owner,
+           tab: selected,
+           focusNode: _focus,
+           modifiers: _modifiers,
+diff --git a/app/test/terminal/ios_host_terminal_route_test.dart b/app/test/terminal/ios_host_terminal_route_test.dart
+new file mode 100644
+index 0000000..69d00d5
+--- /dev/null
++++ b/app/test/terminal/ios_host_terminal_route_test.dart
+@@ -0,0 +1,97 @@
++// A local iOS terminal must never use the old conversation PTY path, even
++// when the capability probe is negative. Remote hosts keep their behavior.
++import 'package:dsh_app/state/android_features.dart';
++import 'package:dsh_app/state/hosts_state.dart';
++import 'package:dsh_app/state/terminal_state.dart';
++import 'package:dsh_app/ui/terminal/terminal_open.dart';
++import 'package:dsh_app/ui/terminal/terminal_page.dart';
++import 'package:dsh_client/dsh_client.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++import '../shell/golden_harness.dart';
++import 'support.dart';
++
++class _FixedHost extends ActiveHostController {
++  _FixedHost(this.host);
++  final HostRef host;
++  @override
++  HostRef build() => host;
++}
++
++void main() {
++  setUp(() => SharedPreferences.setMockInitialValues({}));
++
++  testWidgets('local iOS slash-style entry goes to Host even with capability false', (tester) async {
++    final backend = FakeTerminalBackend();
++    final owners = <String>[];
++    var probes = 0;
++    await tester.runAsync(loadGoldenFonts);
++    usePhoneSurface(tester);
++    await tester.pumpWidget(goldenApp(
++      brightness: Brightness.light,
++      overrides: [
++        operatingSystemProvider.overrideWithValue('ios'),
++        activeHostProvider.overrideWith(() => _FixedHost(HostRef.local)),
++        hostTerminalsProvider.overrideWith((ref) async {
++          probes++;
++          return false;
++        }),
++        terminalBackendProvider.overrideWith((ref, id) {
++          owners.add(id);
++          return backend;
++        }),
++      ],
++      home: Consumer(builder: (context, ref, _) => Scaffold(
++        body: TextButton(
++          onPressed: () => openTerminal(context, ref, cwd: '/authorized/project'),
++          child: const Text('open'),
++        ),
++      )),
++    ));
++    await tester.tap(find.text('open'));
++    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 500));
++    await settleTerminal(tester);
++    expect(probes, 0);
++    expect(owners, [hostTerminalOwner]);
++    expect(backend.created.single['cwd'], '/authorized/project');
++  });
++
++  for (final (host, expected) in [(HostRef.local, hostTerminalOwner), (const HostRef.ssh('remote'), 's1')]) {
++    testWidgets('direct page uses the intended owner for ${host.kind.name}', (tester) async {
++      final backend = FakeTerminalBackend();
++      final owners = <String>[];
++      await tester.runAsync(loadGoldenFonts);
++      usePhoneSurface(tester);
++      await tester.pumpWidget(goldenApp(
++        brightness: Brightness.light,
++        overrides: [
++          operatingSystemProvider.overrideWithValue('ios'),
++          activeHostProvider.overrideWith(() => _FixedHost(host)),
++          terminalBackendProvider.overrideWith((ref, id) {
++            owners.add(id);
++            return backend;
++          }),
++        ],
++        home: const TerminalPage(sessionId: 's1', cwd: '/authorized/project'),
++      ));
++      await settleTerminal(tester);
++      expect(owners, [expected]);
++      expect(backend.created, hasLength(1));
++    });
++  }
++
++  test('diagnostic labels preserve stable errors, not raw remote messages', () {
++    const error = DshRemoteException('terminal/guest-start-failed', 'private raw message', {
++      'stage': 'spawn',
++      'reason': 'ERR_IOS_GUEST_TERMINAL_EARLY_EXIT',
++      'exitCode': 127,
++    });
++    final code = TerminalCopy.diagnosticCode(error);
++    expect(code, 'terminal/guest-start-failed / spawn / ERR_IOS_GUEST_TERMINAL_EARLY_EXIT / exit=127');
++    expect(code, isNot(contains('private raw message')));
++  });
++}
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 74aed72..3223621 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -186,7 +186,7 @@ DeepSeek 对话导入由 `packages/dsh_client/lib/src/deepseek_import_api.dart`
+ 
+ `runtime/agent-host/` 提供独立的 `dsh-go-agents serve` 入口，直接持有 AgentHub；连接关闭解除观察，会话是否回收由主机的空闲策略决定。服务仅监听指定 host，启动输出登录 URL，HTTP/WS 使用自己的 cookie 或 Bearer 鉴权；WS 只接受同源或无 Origin 请求。手机本机的 hub 挂在桥里，电脑上的是这个独立主机，同一台机器上只有一种（见 [独立 Agent 主机](design/agent-host.md)）。App 经 SSH 安装并直连它：`app/lib/remote/ssh/agent_host_package.dart`（随 App 带的程序文件，`runtime/agent-host` 本身就是资源包）、`agent_host_link.dart`（查找、安装、启动、转发）、`app/lib/state/agent_host_state.dart`（开关、自动更新）、`app/lib/ui/remote/agent_host_card.dart`；接上后 `DshClient.agentHost` 让所有外部 Agent 请求改走它。回归见 `runtime/tests/agent-host-service.test.mjs`、`agent-host-instance.test.mjs` 和 `app/test/remote/agent_host_*_test.dart`。
+ 
+-桥的主机终端由 `runtime/bridge/dsh-go-bridge/lib/terminals/{mount,engine,host-manager,remote}.js` 独立持有，经公开 `subprocess.spawnTerminal` 创建 PTY，DSH 会话终端路径保持原有配额。Host 池只读当前 terminalController 的公开有效配置，共用上限数值和空闲回收规则；`hostTerminal/*` 的 follow 与有序 write/resize 由桥注册，协议见 [主机终端](design/bridge-contract.md#主机终端)。HTTP 能力数组按可用性追加 `host-terminal`，Relay 通过 `hostTerminal/capabilities` 查当前状态。BrowserTerminal、TerminalRetention 和 shell 解析在运行时经 `profileContext.installAnchor` 从本机引擎的 `@deepseek-ai/dsh-api-terminal-controller/src/*` 加载（`terminals/engine.js`），桥里不带引擎代码；加载不到就不报能力。回归入口为 `runtime/tests/bridge-host-terminal-*.test.mjs`、`bridge-http-errors.test.mjs` 和 `agent-host-service.test.mjs`；实际 Relay allowlist 由部署方放行。
++桥的主机终端由 `runtime/bridge/dsh-go-bridge/lib/terminals/{mount,engine,host-manager,remote}.js` 独立持有，经公开 `subprocess.spawnTerminal` 创建 PTY，DSH 会话终端路径保持原有配额。Host 池只读当前 terminalController 的公开有效配置，共用上限数值和空闲回收规则；`hostTerminal/*` 的 follow 与有序 write/resize 由桥注册，协议见 [主机终端](design/bridge-contract.md#主机终端)。HTTP 能力数组按可用性追加 `host-terminal`，Relay 通过 `hostTerminal/capabilities` 查当前状态。BrowserTerminal、TerminalRetention 和 shell 解析在运行时经 `profileContext.installAnchor` 从本机引擎的 `@deepseek-ai/dsh-api-terminal-controller/src/*` 加载（`terminals/engine.js`），桥里不带引擎代码；加载不到就不报能力。回归入口为 `runtime/tests/bridge-host-terminal-*.test.mjs`、`bridge-http-errors.test.mjs` 和 `agent-host-service.test.mjs`；实际 Relay allowlist 由部署方放行。 iOS 本机统一走 Host 终端（guest PTY），能力探测失败不得回退到不支持 PTY 的会话终端；失败以稳定阶段、错误码及可用性原因进入本机诊断，不包含工作区路径或 Shell 输出。
+ 
+ 外部 agent 的 live 列表提供 `startedAt`、`lastActive`（毫秒时间戳）与 `clients`（观察者数）；`startedAt` 是本次 live 实例的创建时间。`close-all {backend?}` 关闭调用时匹配的所有 live，包括忙会话，等待这些实例的清理后返回 `{closed:n}`；单个 `close {key}` 保持原行为。完整语义见 [桥契约](design/bridge-contract.md#外部-agent-会话状态与批量关闭)，回归见 `runtime/tests/agent-host-session-controls.test.mjs`。
+ 
+diff --git a/runtime/bridge/dsh-go-bridge/lib/terminals/host-manager.js b/runtime/bridge/dsh-go-bridge/lib/terminals/host-manager.js
+index 78854d6..4b0d845 100644
+--- a/runtime/bridge/dsh-go-bridge/lib/terminals/host-manager.js
++++ b/runtime/bridge/dsh-go-bridge/lib/terminals/host-manager.js
+@@ -105,9 +105,11 @@ export function createHostTerminalManager({ engine, subprocess, fs, workingDirec
+ 
+   async function allocate(record, request) {
+     const signal = record.lifetime.signal, config = record.config;
+-    let info;
++    let info, stage = 'directory';
++    const guestPty = subprocess.capabilities?.hostTerminalPty === true;
+     try {
+       const cwd = await directory(request, signal);
++      stage = 'shell';
+       const shell = request.shellPath === undefined
+         ? await resolveShell(subprocess, config.shell, signal)
+         : (await discoverShells(subprocess, config.shell, config.shellCandidates, signal))
+@@ -118,13 +120,15 @@ export function createHostTerminalManager({ engine, subprocess, fs, workingDirec
+         id: record.id, shell, title: shell.name, cwd, cols: request.cols, rows: request.rows,
+         state: 'running', exitCode: null, origin: 'user', control: 'user',
+       };
+-      const spawn = subprocess.capabilities?.hostTerminalPty === true ? subprocess.spawnHostTerminal : subprocess.spawnTerminal;
++      stage = 'spawn';
++      const spawn = guestPty ? subprocess.spawnHostTerminal : subprocess.spawnTerminal;
+       record.handle = await spawn.call(subprocess, {
+         argv: [shell.path, ...shell.args], cwd, cols: info.cols, rows: info.rows,
+         terminalType: 'xterm-256color', shellActivity: true,
+         graceMs: config.disposeGraceMs, signal,
+       });
+       signal.throwIfAborted();
++      stage = 'screen';
+       const handle = record.handle;
+       // Observe output for this Host terminal without replacing provider methods.
+       const observed = {
+@@ -159,6 +163,19 @@ export function createHostTerminalManager({ engine, subprocess, fs, workingDirec
+         try { await record.retention.close(); }
+         catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Host terminal allocation cleanup failed'); }
+       }
++      if (guestPty) {
++        // Only stable codes cross the RPC boundary; underlying errors may
++        // contain a private path or command output.
++        const code = typeof error?.code === 'string' && /^[A-Za-z0-9_/-]{1,80}$/.test(error.code)
++          ? error.code : 'unknown';
++        const exitCode = error?.result?.exitCode;
++        const details = { stage, reason: code, ...(Number.isInteger(exitCode) ? { exitCode } : {}) };
++        if (error?.isDSHRemoteError) {
++          error.details = { ...error.details, ...details };
++        } else {
++          throw failure('terminal/guest-start-failed', 'Guest terminal start failed', details, error);
++        }
++      }
+       throw error;
+     }
+   }
+diff --git a/runtime/bridge/dsh-go-bridge/lib/terminals/mount.js b/runtime/bridge/dsh-go-bridge/lib/terminals/mount.js
+index e043c59..60f12ff 100644
+--- a/runtime/bridge/dsh-go-bridge/lib/terminals/mount.js
++++ b/runtime/bridge/dsh-go-bridge/lib/terminals/mount.js
+@@ -20,23 +20,25 @@ function configuration(ctx) {
+ 
+ export function mountHostTerminals(ctx) {
+   const closedIds = new Set();
+-  let current, previous, engine, disposed = false;
++  let current, previous, engine, latest, disposed = false;
+   const onError = error => ctx.logger.error('Host terminal operation failed', error);
+   const available = () => current !== undefined && configuration(current.ctx) !== undefined;
+   const getManager = () => {
+     if (!available()) throw Object.assign(new Error('Host terminals are unavailable'), {
+-      code: 'terminal/unavailable', details: {}, isDSHRemoteError: true,
++      code: 'terminal/unavailable', details: { reason: current ? 'configuration-unavailable' : latest?.reason ?? 'initializing' }, isDSHRemoteError: true,
+     });
+     return current.manager;
+   };
+   ctx.effect(() => () => { disposed = true; current = undefined; }, 'dsh-go-bridge: Host terminal availability');
+   ctx.inject(['terminalController', 'loader', 'subprocess', 'fs', 'workingDirectory'], scope => {
+-    const binding = {ctx: scope, active: true};
++    const binding = {ctx: scope, active: true, reason: 'initializing'};
++    latest = binding;
+     let ready;
+     // Register invalidation before waiting for earlier cleanup. A dependency
+     // can disappear while that wait is pending; it must not publish a late pool.
+     scope.effect(() => async () => {
+       binding.active = false;
++      binding.reason = 'inactive';
+       if (current === binding) current = undefined;
+       await ready;
+       await binding.manager?.dispose();
+@@ -46,11 +48,15 @@ export function mountHostTerminals(ctx) {
+       // cannot erase its allocations by starting a fresh empty Host pool.
+       if (previous) await previous.dispose();
+       const capability = scope.get('subprocess').capabilities;
+-      if (capability?.pty === false && capability.hostTerminalPty !== true) return;
++      if (capability?.pty === false && capability.hostTerminalPty !== true) {
++        binding.reason = 'pty-not-available';
++        return;
++      }
+       // The one place that decides whether this engine can host terminals:
+       // without its helpers no manager is published and the capability stays off.
+       const helpers = await (engine ??= loadTerminalEngine(ctx.get('profileContext')?.installAnchor));
+-      if (!helpers || !binding.active || disposed) return;
++      if (!helpers) { binding.reason = 'engine-helpers-unavailable'; return; }
++      if (!binding.active || disposed) return;
+       binding.manager = createHostTerminalManager({
+         engine: helpers, subprocess: scope.get('subprocess'), fs: scope.get('fs'), workingDirectory: scope.get('workingDirectory'),
+         config: () => configuration(scope), closedIds, onError,
+diff --git a/runtime/ios/guest/terminal-session.mjs b/runtime/ios/guest/terminal-session.mjs
+index 4a8a61f..53ae59e 100644
+--- a/runtime/ios/guest/terminal-session.mjs
++++ b/runtime/ios/guest/terminal-session.mjs
+@@ -41,7 +41,7 @@ export function createGuestTerminal(execute, request, { signal, graceMs }) {
+       if (label === 'stdout' && pid === undefined) {
+         hello = Buffer.concat([hello, bytes]);
+         if (hello.length < 8) return;
+-        if (hello.toString('ascii', 0, 4) !== 'DSHP' || hello.readUInt32BE(4) === 0) throw new Error('Invalid Linux terminal handshake');
++        if (hello.toString('ascii', 0, 4) !== 'DSHP' || hello.readUInt32BE(4) === 0) throw Object.assign(new Error('Invalid Linux terminal handshake'), { code: 'ERR_IOS_GUEST_TERMINAL_HANDSHAKE' });
+         pid = hello.readUInt32BE(4);
+         bytes = hello.subarray(8);
+         hello = undefined;
+@@ -64,7 +64,7 @@ export function createGuestTerminal(execute, request, { signal, graceMs }) {
+     stdin.destroy();
+     output.end();
+   });
+-  done.then(result => first.reject(Object.assign(new Error('Linux terminal exited before receiving output'), { result })), first.reject);
++  done.then(result => first.reject(Object.assign(new Error('Linux terminal exited before receiving output'), { code: 'ERR_IOS_GUEST_TERMINAL_EARLY_EXIT', result })), first.reject);
+   done.catch(() => {});
+   const handle = Object.freeze({
+     get pid() { return pid; },
+diff --git a/runtime/tests/ios-host-terminal-errors.test.mjs b/runtime/tests/ios-host-terminal-errors.test.mjs
+new file mode 100644
+index 0000000..940de2d
+--- /dev/null
++++ b/runtime/tests/ios-host-terminal-errors.test.mjs
+@@ -0,0 +1,56 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { createHostTerminalManager } from '../bridge/dsh-go-bridge/lib/terminals/host-manager.js';
++import { createGuestTerminal } from '../ios/guest/terminal-session.mjs';
++
++const policy = {maxTerminals: 2, maxCols: 120, maxRows: 60, maxInputBytes: 4096};
++const request = {id: 'test', cols: 80, rows: 24};
++function manager({guest = true, failDirectory = false, failShell = false, error}) {
++  return createHostTerminalManager({
++    engine: {async resolveShell() {
++      if (failShell) throw Object.assign(new Error('private shell path'), {code: 'ENOENT'});
++      return {name:'sh', path:'sh', args:[]};
++    }},
++    subprocess: {
++      capabilities: {pty: !guest, hostTerminalPty: guest},
++      async spawnHostTerminal() { throw error; },
++      async spawnTerminal() { throw error; },
++    },
++    fs: {
++      async resolve(path) { return path; },
++      async stat() { return failDirectory ? undefined : {type:'directory'}; },
++      processPath(path) { return path; },
++    },
++    workingDirectory: {defaultDirectory:'/authorized'},
++    config: () => policy,
++    onError: () => {},
++  });
++}
++test('guest spawn failure exposes only phase, safe code, and exit code', async () => {
++  const error = Object.assign(new Error('private output'), {code:'ERR_IOS_GUEST_TERMINAL_EARLY_EXIT', result:{exitCode:126}});
++  const m = manager({error});
++  await assert.rejects(m.create(request), {
++    code:'terminal/guest-start-failed', details:{stage:'spawn', reason:'ERR_IOS_GUEST_TERMINAL_EARLY_EXIT', exitCode:126},
++  });
++  await assert.rejects(m.create(request), {code:'terminal/guest-start-failed'});
++  await m.dispose();
++});
++test('directory denial keeps its original code; shell errors identify the stage', async () => {
++  const denied = manager({failDirectory:true});
++  await assert.rejects(denied.create(request), {code:'bad-request', details:{stage:'directory', reason:'bad-request'}});
++  await denied.dispose();
++  const shell = manager({failShell:true});
++  await assert.rejects(shell.create(request), {code:'terminal/guest-start-failed', details:{stage:'shell', reason:'ENOENT'}});
++  await shell.dispose();
++});
++test('native host terminal preserves existing errors unchanged', async () => {
++  const err = Object.assign(new Error('normal'), {code:'ENOENT'});
++  const m = manager({guest:false, error:err});
++  await assert.rejects(m.create(request), e => e === err);
++  await m.dispose();
++});
++test('guest exit before handshake emits structured early-exit code', async () => {
++  const {ready, handle} = createGuestTerminal(async () => ({exitCode:127}), {}, {graceMs:100});
++  await assert.rejects(ready, {code:'ERR_IOS_GUEST_TERMINAL_EARLY_EXIT', result:{exitCode:127, signal:null}});
++  await handle.done;
++});

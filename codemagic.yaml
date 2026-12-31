@@ -1,6 +1,6 @@
 workflows:
   ios-terminal-repair:
-    name: DSH Go iOS workspace P0 test and unsigned IPA
+    name: DSH Go iOS terminal P1 test and unsigned IPA
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
@@ -34,7 +34,7 @@ workflows:
         if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
           git fetch --depth=1 origin "$base"
         fi
-        test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' codemagic.yaml ios-workspace-p0.patch)"
+        test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' codemagic.yaml ios-terminal-p1.patch ios-workspace-p0.patch)"
         printf '%s  %s\n' e370b711c367bf98dfd1861c4bb46af893d0b9700368497bcccebaac3bf8a314 ios-workspace-p0.patch | shasum -a 256 -c -
         git apply --check --index ios-workspace-p0.patch
         git apply --index ios-workspace-p0.patch
@@ -44,6 +44,11 @@ workflows:
         python3 tooling/check_docs_hygiene.py
         printf '%s  %s\n' 9d41e4b43e30547e6c0598d4a2f9c239344dc524b309df0c6736d7c05eb36bff .github/workflows/ios-terminal-overlay.zip | shasum -a 256 -c -
         unzip -q -o .github/workflows/ios-terminal-overlay.zip -x docs/architecture.md
+        # Apply P1 after the pinned overlay: these hunks target its real source.
+        printf '%s %s\n' 69f14a68d36e6b606c5cabc119d90c24b3320c7cab0b104c25d6fe3d8064eea4 ios-terminal-p1.patch | shasum -a 256 -c -
+        git apply --check ios-terminal-p1.patch
+        git apply ios-terminal-p1.patch
+        python3 tooling/check_docs_hygiene.py
         # Correct the synthetic identity fixture: its previous cat had no newline,
         # so a successful PTY marker was joined to guest-ok and falsely rejected.
         # Preserve every original assertion and emit only allowlisted booleans.
@@ -406,6 +411,7 @@ workflows:
         "$node" --jitless tooling/ios/guest-tests/host-terminal-preflight.mjs "$RUNNER_TEMP/tree/files"
         # route/runtime need the patched DSH prefix; the routing job runs them.
         "$node" --test tooling/ios/tests/workspace-folders-relocation.test.mjs
+        "$node" --test runtime/tests/ios-host-terminal-errors.test.mjs
         "$node" --test tooling/ios/guest-tests/channel-cancel.test.mjs tooling/ios/guest-tests/suspended.test.mjs tooling/ios/guest-tests/guest-temp-alias.test.mjs
         python3 tooling/ios/guest-tests/test-crash-marker.py
 
@@ -513,7 +519,7 @@ workflows:
           curl --fail --location --silent --show-error --retry 3 --connect-timeout 20 --max-time 180 -o "$DSH_TEST_FONT_DIR/$font" "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTC/$font"
           python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); assert p.stat().st_size > 1000000 and p.open("rb").read(4) == b"ttcf", str(p)' "$DSH_TEST_FONT_DIR/$font"
         done
-        flutter test test/runtime/ios_workspace_folders_test.dart test/remote/local_connection_test.dart
+        flutter test test/runtime/ios_workspace_folders_test.dart test/remote/local_connection_test.dart test/terminal/ios_host_terminal_route_test.dart
         )
 
         printf "\n=== %s ===\n" 'Archive and validate'
