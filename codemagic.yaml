@@ -53,6 +53,68 @@ workflows:
         replace_once('tooling/ios/engine-smoke/guest-model.mjs', 'guest-pty-open-ok\\\\n', '\\\\nguest-pty-open-ok\\\\n')
         replace_once('tooling/ios/engine-smoke/guest-drive.mjs', "          assert.match(text,/Linux/);assert.match(text,/(?:^|\\n)3\\.24\\.4(?:\\r?\\n|$)/);assert.equal(await readFile(join(workspace,'中文 标记.txt'),'utf8'),'guest-ok');\n          assert.match(text, /^guest-pty-open-ok$/m);\n          assert.ok(text.includes('python3=absent')||text.includes('python3=present:2'),'optional Python observation missing');\n          assert.equal(results[0].data.message.isError,false);", "          const checks = {\n            linux: /Linux/.test(text),\n            alpine: /(?:^|\\n)3\\.24\\.4(?:\\r?\\n|$)/.test(text),\n            workspace: await readFile(join(workspace,'中文 标记.txt'),'utf8').catch(()=>'') === 'guest-ok',\n            pty: /^guest-pty-open-ok\\r?$/m.test(text),\n            python: text.includes('python3=absent')||text.includes('python3=present:2'),\n            toolSuccess: results[0].data.message.isError === false,\n            deviceCheckFailed: /\\[exit code: 94\\]/.test(text),\n            ptyOpenFailed: /\\[exit code: 95\\]/.test(text),\n          };\n          console.log('identity checks (synthetic fixture): '+JSON.stringify(checks));\n          for (const k of ['linux','alpine','workspace','pty','python','toolSuccess']) assert.equal(checks[k],true,'identity '+k);")
         PYFIX
+        # macOS /var and iOS container paths can have a symlinked parent.
+        # Keep the owned leaf directory check, then pass its canonical identity
+        # to the virtual Git job, guest mounts, terminal launcher and cleanup.
+        python3 - <<'PYCANON'
+        from pathlib import Path
+        def replace_once(path, old, new):
+            p = Path(path)
+            s = p.read_text()
+            assert s.count(old) == 1, 'unexpected pinned source: ' + path
+            p.write_text(s.replace(old, new))
+        replace_once('runtime/ios/guest/paths.mjs', 'export class GuestPaths {', '''// A trusted owner may supply an OS path alias, but not a symlink leaf.
+        export function canonicalGuestTemporary(path) {
+          const identity = lstatSync(path, { bigint: true });
+          if (!identity.isDirectory() || identity.isSymbolicLink()) throw new Error('Guest temp must be an owned directory');
+          const canonical = realpathSync(path);
+          const current = lstatSync(canonical, { bigint: true });
+          if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino) throw new Error('Guest temp identity changed');
+          return { path: canonical, identity };
+        }
+
+        export class GuestPaths {''')
+        replace_once('runtime/ios/guest/bootstrap.mjs', "import { terminalLauncher } from './terminal-launch.mjs';",
+            "import { terminalLauncher } from './terminal-launch.mjs';\nimport { canonicalGuestTemporary } from './paths.mjs';")
+        replace_once('runtime/ios/guest/bootstrap.mjs', '''  const identity = lstatSync(temporaryRoot, { bigint: true });
+          if (!identity.isDirectory() || identity.isSymbolicLink()) throw new Error("Guest temp must be an owned directory");''',
+            '''  const ownedTemporary = canonicalGuestTemporary(temporaryRoot);
+          temporaryRoot = ownedTemporary.path;
+          const identity = ownedTemporary.identity;''')
+        p = Path('tooling/ios/guest-tests/guest-temp-alias.test.mjs')
+        assert not p.exists()
+        p.write_text('''import test from 'node:test';
+        import assert from 'node:assert/strict';
+        import { mkdtempSync, mkdirSync, symlinkSync, realpathSync, lstatSync, rmSync } from 'node:fs';
+        import { tmpdir } from 'node:os';
+        import { join } from 'node:path';
+        import { canonicalGuestTemporary } from '../../../runtime/ios/guest/paths.mjs';
+        import { createOwnedGitResources } from '../../../runtime/ohos/process/owned-resources.mjs';
+
+        test('aliased parent passes the real job-root check after owner normalization', async () => {
+          const base = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-guest-alias-')));
+          try {
+            const real = join(base, 'real'), alias = join(base, 'alias');
+            mkdirSync(real); symlinkSync(real, alias, 'dir');
+            const workspace = join(real, 'workspace'), temporary = join(alias, 'guest-tmp');
+            mkdirSync(workspace); mkdirSync(temporary, { mode: 0o700 });
+            assert.throws(() => createOwnedGitResources({ roots: [workspace, temporary] }),
+              /Git job roots must be canonical directories/);
+            const owned = canonicalGuestTemporary(temporary);
+            assert.equal(owned.path, realpathSync(temporary));
+            const original = lstatSync(temporary, { bigint: true });
+            assert.equal(owned.identity.dev, original.dev);
+            assert.equal(owned.identity.ino, original.ino);
+            const job = createOwnedGitResources({ roots: [workspace, owned.path] });
+            await job.finish();
+            const leaf = join(real, 'not-owned-link');
+            symlinkSync(owned.path, leaf, 'dir');
+            assert.throws(() => canonicalGuestTemporary(leaf), /owned directory/);
+            assert.equal(lstatSync(owned.path).isDirectory(), true);
+          } finally { rmSync(base, { recursive: true, force: true }); }
+        });
+        ''')
+        PYCANON
         # Simulator-only native phase/errno traces; no production device logging.
         python3 - <<'PYTRACE'
         from pathlib import Path
@@ -128,6 +190,8 @@ workflows:
         p = 'tooling/ios/engine-smoke/guest-drive.mjs'
         replace_once(p, "          console.log('identity checks (synthetic fixture): '+JSON.stringify(checks));", '''          const diagnostic = {
                     bytes: Buffer.byteLength(text),
+                    noncanonicalGitRoot: text.includes('Git job roots must be canonical directories other than filesystem root'),
+                    errorName: text.match(/^(?:Error|TypeError|RangeError|SyntaxError|AggregateError|AbortError)(?=:)/)?.[0] ?? null,
                     code: text.match(/\\b(?:ERR_IOS_GUEST_[A-Z_]+|IOS_GUEST_[A-Z_]+|EACCES|EPERM|ENOENT|ENOSYS|EIO|EBUSY|EINVAL|ESTALE|EROFS|EOWNERDEAD)\\b/)?.[0] ?? null,
                     errno: Number(text.match(/errno (\\d{1,4})\\b/i)?.[1]) || null,
                     exitCode: Number(text.match(/\\[exit code: (-?\\d{1,3})\\]/)?.[1] ?? -999),
@@ -155,7 +219,7 @@ workflows:
         printf "\n=== %s ===\n" 'Check guest suspension and cancellation contracts'
         node="$(ls -d "$DSH_IOS_ENGINE_WORK"/node-v*-darwin-arm64/bin/node)"
         # route/runtime need the patched DSH prefix; the routing job runs them.
-        "$node" --test tooling/ios/guest-tests/channel-cancel.test.mjs tooling/ios/guest-tests/suspended.test.mjs
+        "$node" --test tooling/ios/guest-tests/channel-cancel.test.mjs tooling/ios/guest-tests/suspended.test.mjs tooling/ios/guest-tests/guest-temp-alias.test.mjs
         python3 tooling/ios/guest-tests/test-crash-marker.py
 
         printf "\n=== %s ===\n" 'Install the iSH build tools'
