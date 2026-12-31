@@ -45,11 +45,11 @@ workflows:
         printf '%s  %s\n' 9d41e4b43e30547e6c0598d4a2f9c239344dc524b309df0c6736d7c05eb36bff .github/workflows/ios-terminal-overlay.zip | shasum -a 256 -c -
         unzip -q -o .github/workflows/ios-terminal-overlay.zip -x docs/architecture.md
         # Apply P1 after the pinned overlay: these hunks target its real source.
-        printf '%s %s\n' 69f14a68d36e6b606c5cabc119d90c24b3320c7cab0b104c25d6fe3d8064eea4 ios-terminal-p1.patch | shasum -a 256 -c -
+        printf '%s  %s\n' 69f14a68d36e6b606c5cabc119d90c24b3320c7cab0b104c25d6fe3d8064eea4 ios-terminal-p1.patch | shasum -a 256 -c -
         git apply --check ios-terminal-p1.patch
         git apply ios-terminal-p1.patch
         # P2: maintain guest PTY nodes without weakening the job write policy.
-        printf '%s %s\n' 9e4ba4c8589ef9223ac81b8fd8245df0d8aff16b29780fe608d7730bdfb65ace ios-terminal-p2.patch | shasum -a 256 -c -
+        printf '%s  %s\n' 9e4ba4c8589ef9223ac81b8fd8245df0d8aff16b29780fe608d7730bdfb65ace ios-terminal-p2.patch | shasum -a 256 -c -
         git apply --check ios-terminal-p2.patch
         git apply ios-terminal-p2.patch
         python3 tooling/check_docs_hygiene.py
