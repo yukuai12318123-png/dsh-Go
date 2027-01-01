@@ -1,0 +1,239 @@
+diff --git a/app/ios/Runner/EngineChannel.swift b/app/ios/Runner/EngineChannel.swift
+index bc2ee34..8afbb5a 100644
+--- a/app/ios/Runner/EngineChannel.swift
++++ b/app/ios/Runner/EngineChannel.swift
+@@ -1242,6 +1242,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+       var linuxSnapshot = linuxStartup.routingSnapshot
+       linuxSnapshot["root"] = linux.root.path
+       linuxSnapshot["temporaryRoot"] = linuxTemporary.path
++      linuxSnapshot["terminalRelay"] = Bundle.main.url(forResource: "terminal-relay", withExtension: "elf", subdirectory: "dsh-runtime/guest")?.path
+       linuxSnapshot["addon"] = (native?.frameworks ?? "") + "/DshGuestBridge.framework/DshGuestBridge"
+       linuxSnapshot["protectedPaths"] = protectedPaths
+       try native?.configureGuest(linuxSnapshot)
+diff --git a/app/pubspec.yaml b/app/pubspec.yaml
+index 06b735c..f83b038 100644
+--- a/app/pubspec.yaml
++++ b/app/pubspec.yaml
+@@ -20,7 +20,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+ # dsh-go: only the version name is kept here. `+1` is a placeholder: the
+ # versionCode is the build minute, stamped by tooling/build-apk.sh (see
+ # docs/release.md「构建号」). Don't bump it by hand.
+-version: 2.3.3+1
++version: 2.3.4+1
+ 
+ environment:
+   sdk: ^3.13.4
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 907878d..d25ec2d 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -256,7 +256,7 @@ OpenAI 官方登录（`openai-siwc`）由 `app/assets/engine/auth/siwc/provider.
+ 
+ `dsh_host_start_with_workspaces` 接受额外目录，`Host::Start` 在 iOS 才允许多个互不重叠的根且拒绝受保护目录；原内部 workspace 仍是固定主根。会话选择额外根后，现有虚拟 shell / iSH guest 仍按该会话的工作区做边界检查，不挂载整机。Flutter 添加工作区或引擎页的「添加工作区」通过本机 DSH registry 注册，原生与内嵌网页共享登记结果。现阶段不提供外部 File Provider 离线下载保证、iCloud 同步、路径搬迁自动重新绑定或后台永久驻留保证。
+ 
+-本机 iOS Linux 的 PTY 设备由原生 guest owner 在内核初始化及下一任务只读策略生效前维护：仅在私有 fakefs 根内补建缺失的 /dev/tty、/dev/ptmx，不覆盖其他类型的节点，也不放宽 Agent 的系统盘写入授权。模拟器回归在独立的临时 Linux 安装内删除设备后验证自动恢复及只读保护，真机 IPA 另验证 native PTY revision 和运行时归档一致性；最终交互需真机验收。
++本机 iOS Linux 的 PTY 设备由原生 guest owner 在内核初始化及下一任务只读策略生效前维护：仅在私有 fakefs 根内补建缺失的 /dev/tty、/dev/ptmx，不覆盖其他类型的节点，也不放宽 Agent 的系统盘写入授权。模拟器回归在独立的临时 Linux 安装内删除设备后验证自动恢复及只读保护，真机 IPA 另验证 native PTY revision 和运行时归档一致性；最终交互需真机验收。 Linux 终端 relay 作为签名 App 包内的 ELF 资源交付（运行时 ZIP 只含其 SHA-256 文本），从可信原生启动快照取得路径，经摘要验证后仅复制到客体临时目录；ZIP 安装器继续拒绝原生二进制。
+ 
+ ## 4. 架构护栏、生成链与 CI 分工
+ 
+diff --git a/runtime/ios/guest/bootstrap.mjs b/runtime/ios/guest/bootstrap.mjs
+index c25daf3..b3ec00b 100644
+--- a/runtime/ios/guest/bootstrap.mjs
++++ b/runtime/ios/guest/bootstrap.mjs
+@@ -22,7 +22,7 @@ export function readGuestInstallation(root) {
+   } catch (error) { return ['ENOENT', 'ENOTDIR'].includes(error.code) ? 'absent' : 'invalid'; }
+ }
+ 
+-export function installGuestOwner({ native, root, protectedPaths, temporaryRoot, readMetadata }) {
++export function installGuestOwner({ native, root, protectedPaths, temporaryRoot, terminalRelay, readMetadata }) {
+   const key = Symbol.for('dsh.go.ios.guest.owner');
+   if (globalThis[key]) throw new Error('Guest owner already registered');
+   const metadata = readMetadata();
+@@ -36,7 +36,7 @@ export function installGuestOwner({ native, root, protectedPaths, temporaryRoot,
+   let provider, grants;
+   try {
+     provider = new GuestProvider({ channel: createNativeGuestChannel(native, { root, protectedPaths, readInstallation: () => readGuestInstallation(root) }),
+-    temporaryRoot, terminalArgv: terminalLauncher(temporaryRoot), readMetadata: () => {
++    temporaryRoot, terminalArgv: terminalLauncher(temporaryRoot, terminalRelay), readMetadata: () => {
+       const cached = readMetadata(), current = native.status(), installation = readGuestInstallation(root);
+       const available = installation === 'present' && current.available === true && current.state !== 'quarantined';
+       return { ...cached, installed: installation === 'invalid' ? 'unknown' : installation, available: cached.available && available,
+diff --git a/runtime/ios/guest/terminal-launch.mjs b/runtime/ios/guest/terminal-launch.mjs
+index 6772b06..913b333 100644
+--- a/runtime/ios/guest/terminal-launch.mjs
++++ b/runtime/ios/guest/terminal-launch.mjs
+@@ -1,13 +1,20 @@
+ import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+ import { join, basename } from 'node:path';
++import { createHash } from 'node:crypto';
+ 
+-// The sealed runtime archive contains the relay as ARM64 Linux ELF data, not
+-// an iOS executable. Copy a fresh private instance to the existing guest temp
+-// mount only when a user opens a terminal; previous tasks cannot replace it.
+-export function terminalLauncher(temporaryRoot) {
+-  let bytes;
+-  try { bytes = readFileSync(new URL('./terminal-relay.elf', import.meta.url)); }
+-  catch (error) { if (error.code === 'ENOENT') return; throw error; }
++// The trusted App snapshot points to a sealed bundle resource, not the writable
++// runtime tree. Only the Linux guest receives a fresh copy when a terminal opens.
++export function terminalLauncher(temporaryRoot, relayPath) {
++  if (!relayPath) return;
++  let bytes, expected;
++  try {
++    bytes = readFileSync(relayPath);
++    expected = readFileSync(new URL('./terminal-relay.sha256', import.meta.url), 'utf8').trim();
++  } catch (error) { if (error.code === 'ENOENT') return; throw error; }
++  if (bytes.length < 64 || bytes.subarray(0, 6).toString('hex') !== '7f454c460201' ||
++      bytes.readUInt16LE(18) !== 183 || createHash('sha256').update(bytes).digest('hex') !== expected) {
++    throw new Error('iOS guest terminal relay integrity check failed');
++  }
+   return (cols, rows) => {
+     const directory = mkdtempSync(join(temporaryRoot, '.terminal-'));
+     const cleanup = () => rmSync(directory, { recursive: true, force: true });
+diff --git a/tooling/ios/check-archive.sh b/tooling/ios/check-archive.sh
+index 7886250..395177b 100755
+--- a/tooling/ios/check-archive.sh
++++ b/tooling/ios/check-archive.sh
+@@ -58,6 +58,8 @@ if [ -f "$guest/DshGuest" ]; then
+ fi
+ cmp -s app/ios/Engine/runtime.zip "$app/dsh-runtime/runtime.zip" \
+   || fail 'archived runtime.zip differs from the engine tested by CI'
++cmp -s app/ios/Engine/terminal-relay.elf "$app/dsh-runtime/guest/terminal-relay.elf" \
++  || fail 'archived signed-bundle relay differs from the tested guest resource'
+ [ "$failed" -ne 0 ] || note 'archive PTY' 'verified device SDK, native PTY revision, and runtime archive identity'
+ 
+ for name in DshGuest DshGuestBridge; do
+diff --git a/tooling/ios/embed-engine.sh b/tooling/ios/embed-engine.sh
+index cf3ae5a..89eb2a8 100755
+--- a/tooling/ios/embed-engine.sh
++++ b/tooling/ios/embed-engine.sh
+@@ -70,6 +70,10 @@ cp -R "$BUILT/DshNodeHost.framework" "$FRAMEWORKS/"
+ cp -R "$BUILT/DshFlock.framework" "$BUILT/DshRequireBuiltin.framework" "$FRAMEWORKS/"
+ cp -R "$GUEST_BUILT/DshGuest.framework" "$GUEST_BUILT/DshGuestBridge.framework" "$FRAMEWORKS/"
+ cp "$ENGINE/runtime.zip" "$RESOURCES/dsh-runtime/runtime.zip"
++# Non-native Linux guest program; sealed as an App resource, not host code.
++mkdir -p "$RESOURCES/dsh-runtime/guest"
++cp "$ENGINE/terminal-relay.elf" "$RESOURCES/dsh-runtime/guest/terminal-relay.elf"
++chmod 0644 "$RESOURCES/dsh-runtime/guest/terminal-relay.elf"
+ # The phone tools' backend is iOS's own, so it isn't in the archive runtime/ohos composes.
+ mkdir -p "$RESOURCES/dsh-runtime/phone"
+ for file in actions.mjs bridge.mjs plugin.mjs descriptions.mjs catalog.json; do
+diff --git a/tooling/ios/engine-smoke/guest-drive.mjs b/tooling/ios/engine-smoke/guest-drive.mjs
+index 88a9fe2..845a1dd 100644
+--- a/tooling/ios/engine-smoke/guest-drive.mjs
++++ b/tooling/ios/engine-smoke/guest-drive.mjs
+@@ -61,6 +61,7 @@ async function main() {
+     const guestTemporary=join(work,'guest-tmp');mkdirSync(guestTemporary,{mode:0o700});
+     const snapshot = join(work, 'guest-config.json');
+     writeFileSync(snapshot, JSON.stringify({ installed: true, root: rootfs, temporaryRoot: guestTemporary,
++      terminalRelay: realpathSync(join(repo, "app/ios/Engine/terminal-relay.elf")),
+       addon: join(realpathSync(values.frameworks), 'DshGuestBridge.framework/DshGuestBridge'),
+       protectedPaths: [dshHome, `${guest}/root/.agents`, cache, rootfs, realpathSync(values.runtime)],
+       metadata: {v:1,source:'ios-native-owner',state:'ready',installed:'present',available:true,enforcement:'partial',python:'unknown'}
+diff --git a/tooling/ios/guest-preload.js.txt b/tooling/ios/guest-preload.js.txt
+index 690f757..18d8d41 100644
+--- a/tooling/ios/guest-preload.js.txt
++++ b/tooling/ios/guest-preload.js.txt
+@@ -9,6 +9,6 @@ if ((await import('node:worker_threads')).isMainThread) {
+     const module = { exports: {} };
+     process.dlopen(module, guestSnapshot.addon);
+     installGuestOwner({ native: module.exports, root: guestSnapshot.root,
+-      protectedPaths: guestSnapshot.protectedPaths, temporaryRoot: guestSnapshot.temporaryRoot, readMetadata: () => guestSnapshot.metadata });
++      protectedPaths: guestSnapshot.protectedPaths, temporaryRoot: guestSnapshot.temporaryRoot, terminalRelay: guestSnapshot.terminalRelay, readMetadata: () => guestSnapshot.metadata });
+   }
+ }
+diff --git a/tooling/ios/guest-tests/bundle-terminal-relay.mjs b/tooling/ios/guest-tests/bundle-terminal-relay.mjs
+new file mode 100644
+index 0000000..2ac6060
+--- /dev/null
++++ b/tooling/ios/guest-tests/bundle-terminal-relay.mjs
+@@ -0,0 +1,28 @@
++import assert from 'node:assert/strict';
++import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join, resolve } from 'node:path';
++import { pathToFileURL } from 'node:url';
++
++const [tree, file] = process.argv.slice(2).map(path=>resolve(path));
++const { terminalLauncher } = await import(pathToFileURL(join(tree,'runtime/ios/guest/terminal-launch.mjs')).href);
++const root = mkdtempSync(join(tmpdir(),'dsh-relay-'));
++try {
++  const source = readFileSync(file);
++  const launch = terminalLauncher(root,file);
++  assert.equal(typeof launch,'function');
++  const first = launch(80,24), second = launch(103,37);
++  const target = join(root,first.argv[0].slice('/tmp/'.length));
++  assert.deepEqual(readFileSync(target),source);
++  assert.equal(statSync(target).mode & 0o777,0o700);
++  assert.notEqual(first.argv[0],second.argv[0]);
++  assert.deepEqual(second.argv.slice(1),['103','37']);
++  first.cleanup(); second.cleanup();
++  assert.equal(existsSync(target),false);
++  const tampered = join(root,'tampered.elf');
++  source[source.length - 1] ^= 1;
++  writeFileSync(tampered,source);
++  assert.throws(()=>terminalLauncher(root,tampered),/integrity check failed/);
++  assert.equal(terminalLauncher(root),undefined);
++  console.log('Signed-bundle guest relay: PASS');
++} finally { rmSync(root,{recursive:true,force:true}); }
+diff --git a/tooling/ios/prepare-engine.sh b/tooling/ios/prepare-engine.sh
+index eab6767..4cefb1c 100755
+--- a/tooling/ios/prepare-engine.sh
++++ b/tooling/ios/prepare-engine.sh
+@@ -135,6 +135,7 @@ ARCHIVE="$STEP/ios-composed/runtime.zip"
+ STAGE="$STEP/Engine"
+ mkdir -p "$STAGE/addons/flock" "$STAGE/addons/require-builtin"
+ cp "$ARCHIVE" "$STAGE/runtime.zip"
++cp "$STEP/ios-composed/terminal-relay.elf" "$STAGE/terminal-relay.elf"
+ (cd "$STAGE" && unzip -q "$WORK/nodemobile.zip" 'NodeMobile.xcframework/*' 'include/*')
+ FLOCK="$STEP/inputs/dsh/node_modules/@deepseek-ai/node-addon-system"
+ cp "$FLOCK/src/flock.c" "$STAGE/addons/flock/"
+diff --git a/tooling/ios/specialize-runtime.py b/tooling/ios/specialize-runtime.py
+index 27c11e6..87a3e24 100644
+--- a/tooling/ios/specialize-runtime.py
++++ b/tooling/ios/specialize-runtime.py
+@@ -269,7 +269,7 @@ def specialize(expanded, out, composer, terminal_relay=None):
+         # ELF64, little-endian, AArch64. This data must run in iSH, never on iOS.
+         if relay[:6] != b'\x7fELF\x02\x01' or relay[18:20] != b'\xb7\x00':
+             raise ValueError('terminal relay is not an AArch64 Linux ELF')
+-        relocation['runtime/ios/guest/terminal-relay.elf'] = relay
++        relocation['runtime/ios/guest/terminal-relay.sha256'] = (composer.digest(relay) + '\n').encode()
+     preload = (expanded / 'files' / PRELOAD).read_text()
+     if preload.count(PRELOAD_BEFORE) != 1 or '../ios/storage/preload.mjs' in preload:
+         raise ValueError('iOS relocation preload differs from the shared input')
+@@ -358,6 +358,9 @@ def specialize(expanded, out, composer, terminal_relay=None):
+         (tree / 'manifest.json').write_bytes(composer.json_bytes(manifest))
+         # Reuse the existing ZIP32 constraints and full member/hash round trip.
+         archive = composer.write_runtime_archive(tree, stage / 'runtime.zip')
++        # Linux guest code is a signed App resource, never an installable ZIP member.
++        if terminal_relay is not None:
++            (stage / 'terminal-relay.elf').write_bytes(relay)
+         (stage / 'ios-report.json').write_bytes(composer.json_bytes({
+             'schema': 1, 'runtimeVersion': manifest['runtimeVersion'],
+             'inputManifestSha256': composer.digest((expanded / 'manifest.json').read_bytes()),
+diff --git a/tooling/ios/tests/runtime-install/main.swift b/tooling/ios/tests/runtime-install/main.swift
+new file mode 100644
+index 0000000..4bb4748
+--- /dev/null
++++ b/tooling/ios/tests/runtime-install/main.swift
+@@ -0,0 +1,20 @@
++import Foundation
++
++let args = CommandLine.arguments
++guard args.count == 3 else { fatalError("usage: runtime-install archive dest") }
++do {
++  let archive = try RuntimeArchive(url: URL(fileURLWithPath: args[1]))
++  let installer = RuntimeInstaller(base: URL(fileURLWithPath: args[2]))
++  try installer.install(archive) { _, _, _ in }
++  guard try installer.installed() == archive.manifest, !installer.interrupted else {
++    fatalError("runtime receipt mismatch")
++  }
++  // Verify idempotent upgrade/retry with the same production implementation.
++  try installer.install(archive) { _, _, _ in }
++  guard try installer.installed() == archive.manifest else { fatalError("retry receipt mismatch") }
++  print("Production RuntimeInstaller: PASS (\(archive.manifest.files.count) files)")
++} catch let failure as EngineFailure {
++  fatalError("Production RuntimeInstaller: \(failure.code): \(failure.message)")
++} catch {
++  fatalError("Production RuntimeInstaller: \(error)")
++}

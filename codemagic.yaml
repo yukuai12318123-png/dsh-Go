@@ -1,6 +1,6 @@
 workflows:
   ios-terminal-repair:
-    name: DSH Go iOS terminal P2 test and unsigned IPA
+    name: DSH Go iOS terminal P3 test and unsigned IPA
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
@@ -34,7 +34,7 @@ workflows:
         if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
           git fetch --depth=1 origin "$base"
         fi
-        test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' codemagic.yaml ios-terminal-p1.patch ios-terminal-p2.patch ios-workspace-p0.patch)"
+        test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' codemagic.yaml ios-terminal-p1.patch ios-terminal-p2.patch ios-terminal-p3.patch ios-workspace-p0.patch)"
         printf '%s  %s\n' e370b711c367bf98dfd1861c4bb46af893d0b9700368497bcccebaac3bf8a314 ios-workspace-p0.patch | shasum -a 256 -c -
         git apply --check --index ios-workspace-p0.patch
         git apply --index ios-workspace-p0.patch
@@ -366,6 +366,11 @@ workflows:
         # Probe after the identity fixture, rather than waiting for the other scenarios.
         replace(p, "for(const mode of ['deny','identity','osrelease','apkpath','pipeline','full','rootreadonly','rootdeny','rootallow','rootafter','exit','cancel','after'])session=await round(ready,mode,session);\n      await round(ready,'terminal',session);", "for(const mode of ['deny','identity','terminal','osrelease','apkpath','pipeline','full','rootreadonly','rootdeny','rootallow','rootafter','exit','cancel','after'])session=await round(ready,mode,session);")
         PYBRIDGE
+        # P3 targets the effective P2 build sources after the preceding transforms.
+        printf '%s  %s\n' c1858ddbc078331c1efb7181d0b62124c1acb3f9a8d88b22bc25dc8dc86be0c6 ios-terminal-p3.patch | shasum -a 256 -c -
+        git apply --check ios-terminal-p3.patch
+        git apply ios-terminal-p3.patch
+        python3 tooling/check_docs_hygiene.py
 
         # Codemagic's Mac image does not necessarily have a rustup toolchain.
         # Install the official rustup bootstrap only when needed, check its
@@ -409,8 +414,13 @@ workflows:
 
         printf "\n=== %s ===\n" 'Check guest suspension and cancellation contracts'
         node="$(ls -d "$DSH_IOS_ENGINE_WORK"/node-v*-darwin-arm64/bin/node)"
+        # Test actual Apple runtime extraction before any simulator run.
+        xcrun swiftc -swift-version 5 app/ios/Runner/EngineRuntime.swift tooling/ios/tests/runtime-install/main.swift -o "$RUNNER_TEMP/runtime-install"
+        "$RUNNER_TEMP/runtime-install" app/ios/Engine/runtime.zip "$RUNNER_TEMP/verified-runtime" | tee "$output/runtime-install.log"
+        grep -F 'Production RuntimeInstaller: PASS' "$output/runtime-install.log"
         mkdir -p "$RUNNER_TEMP/tree"
-        unzip -q app/ios/Engine/runtime.zip 'files/*' -d "$RUNNER_TEMP/tree"
+        mv "$RUNNER_TEMP/verified-runtime/tree" "$RUNNER_TEMP/tree/files"
+        "$node" tooling/ios/guest-tests/bundle-terminal-relay.mjs "$RUNNER_TEMP/tree/files" app/ios/Engine/terminal-relay.elf | tee "$output/bundle-relay.log"
         printf "\n=== %s ===\n" 'Preflight the assembled terminal bridge with JIT disabled'
         "$node" --jitless tooling/ios/guest-tests/host-terminal-preflight.mjs "$RUNNER_TEMP/tree/files"
         # route/runtime need the patched DSH prefix; the routing job runs them.
@@ -540,11 +550,14 @@ workflows:
         test -s DSH-Go-unsigned.ipa
         test -s sha256.txt
         test -s guest-smoke-work-guest-report.json
+        grep -F 'Production RuntimeInstaller: PASS' runtime-install.log
+        grep -F 'Signed-bundle guest relay: PASS' bundle-relay.log
         python3 -c 'import json; r=json.load(open("guest-smoke-work-guest-report.json")); assert r["status"] == "PASS" and r["terminal"] == "PASS" and r["stage"] == "complete" and r["approvals"] == 15, r'
         shasum -a 256 -c sha256.txt
         unzip -tq DSH-Go-unsigned.ipa
         python3 -c 'import zipfile; z=zipfile.ZipFile("DSH-Go-unsigned.ipa"); assert "Payload/Runner.app/Runner" in z.namelist(), "Missing iOS executable"'
-        printf '%s\n' 'Verified interactive PTY and unsigned IPA' 
+        python3 -c 'import io,zipfile,hashlib,plistlib; z=zipfile.ZipFile("DSH-Go-unsigned.ipa"); p="Payload/Runner.app/"; assert plistlib.loads(z.read(p+"Info.plist"))["CFBundleShortVersionString"]=="2.3.4"; relay=z.read(p+"dsh-runtime/guest/terminal-relay.elf"); r=zipfile.ZipFile(io.BytesIO(z.read(p+"dsh-runtime/runtime.zip"))); assert "files/runtime/ios/guest/terminal-relay.elf" not in r.namelist(); assert hashlib.sha256(relay).hexdigest()==r.read("files/runtime/ios/guest/terminal-relay.sha256").decode().strip()'
+        printf '%s\n' 'Verified production runtime installation, signed-bundle guest resource, interactive PTY and unsigned IPA'  
     artifacts:
     - .codemagic-output/DSH-Go-unsigned.ipa
     - .codemagic-output/sha256.txt
