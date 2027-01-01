@@ -1,6 +1,6 @@
 workflows:
   ios-terminal-repair:
-    name: DSH Go iOS terminal P3 test and unsigned IPA
+    name: DSH Go iOS P4 workspace and keyboard test and unsigned IPA
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
@@ -34,7 +34,7 @@ workflows:
         if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
           git fetch --depth=1 origin "$base"
         fi
-        test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' codemagic.yaml ios-terminal-p1.patch ios-terminal-p2.patch ios-terminal-p3.patch ios-workspace-p0.patch)"
+        test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' codemagic.yaml ios-terminal-p1.patch ios-terminal-p2.patch ios-terminal-p3.patch ios-ui-p4.patch ios-workspace-p0.patch)"
         printf '%s  %s\n' e370b711c367bf98dfd1861c4bb46af893d0b9700368497bcccebaac3bf8a314 ios-workspace-p0.patch | shasum -a 256 -c -
         git apply --check --index ios-workspace-p0.patch
         git apply --index ios-workspace-p0.patch
@@ -370,6 +370,10 @@ workflows:
         printf '%s  %s\n' c1858ddbc078331c1efb7181d0b62124c1acb3f9a8d88b22bc25dc8dc86be0c6 ios-terminal-p3.patch | shasum -a 256 -c -
         git apply --check ios-terminal-p3.patch
         git apply ios-terminal-p3.patch
+        # P4: UI-only changes on the tested P3 runtime.
+        printf '%s  %s\n' 91f550e69fc70a4c7bd898dc0c281cf3e1c6805bac9422713f9ea4ae4a1baa2a ios-ui-p4.patch | shasum -a 256 -c -
+        git apply --check --whitespace=error ios-ui-p4.patch
+        git apply ios-ui-p4.patch
         python3 tooling/check_docs_hygiene.py
 
         # Codemagic's Mac image does not necessarily have a rustup toolchain.
@@ -533,7 +537,8 @@ workflows:
           curl --fail --location --silent --show-error --retry 3 --connect-timeout 20 --max-time 180 -o "$DSH_TEST_FONT_DIR/$font" "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTC/$font"
           python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); assert p.stat().st_size > 1000000 and p.open("rb").read(4) == b"ttcf", str(p)' "$DSH_TEST_FONT_DIR/$font"
         done
-        flutter test test/runtime/ios_workspace_folders_test.dart test/remote/local_connection_test.dart test/terminal/ios_host_terminal_route_test.dart
+        flutter test --reporter expanded test/runtime/ios_workspace_folders_test.dart test/remote/local_connection_test.dart test/terminal/ios_host_terminal_route_test.dart
+        flutter test --reporter expanded test/shell/home_shell_perf_test.dart | tee "$output/ui-regression.log"
         )
 
         printf "\n=== %s ===\n" 'Archive and validate'
@@ -556,10 +561,14 @@ workflows:
         shasum -a 256 -c sha256.txt
         unzip -tq DSH-Go-unsigned.ipa
         python3 -c 'import zipfile; z=zipfile.ZipFile("DSH-Go-unsigned.ipa"); assert "Payload/Runner.app/Runner" in z.namelist(), "Missing iOS executable"'
-        python3 -c 'import io,zipfile,hashlib,plistlib; z=zipfile.ZipFile("DSH-Go-unsigned.ipa"); p="Payload/Runner.app/"; assert plistlib.loads(z.read(p+"Info.plist"))["CFBundleShortVersionString"]=="2.3.4"; relay=z.read(p+"dsh-runtime/guest/terminal-relay.elf"); r=zipfile.ZipFile(io.BytesIO(z.read(p+"dsh-runtime/runtime.zip"))); assert "files/runtime/ios/guest/terminal-relay.elf" not in r.namelist(); assert hashlib.sha256(relay).hexdigest()==r.read("files/runtime/ios/guest/terminal-relay.sha256").decode().strip()'
-        printf '%s\n' 'Verified production runtime installation, signed-bundle guest resource, interactive PTY and unsigned IPA'  
+        python3 -c 'import io,zipfile,hashlib,plistlib; z=zipfile.ZipFile("DSH-Go-unsigned.ipa"); p="Payload/Runner.app/"; assert plistlib.loads(z.read(p+"Info.plist"))["CFBundleShortVersionString"]=="2.3.5"; relay=z.read(p+"dsh-runtime/guest/terminal-relay.elf"); r=zipfile.ZipFile(io.BytesIO(z.read(p+"dsh-runtime/runtime.zip"))); assert "files/runtime/ios/guest/terminal-relay.elf" not in r.namelist(); assert hashlib.sha256(relay).hexdigest()==r.read("files/runtime/ios/guest/terminal-relay.sha256").decode().strip()'
+        grep -F 'All tests passed!' ui-regression.log
+        # ZIP wrapper avoids the iOS OTA install prompt; unpack and self-sign the IPA.
+        python3 -c 'import zipfile; z=zipfile.ZipFile("DSH-Go-P4-2.3.5.zip", "w", compression=zipfile.ZIP_STORED); z.write("DSH-Go-unsigned.ipa"); z.write("sha256.txt"); z.close()'
+        unzip -tq DSH-Go-P4-2.3.5.zip
+        printf '%s\n' 'Verified production runtime installation, signed-bundle guest resource, interactive PTY, UI regressions and unsigned IPA'
     artifacts:
-    - .codemagic-output/DSH-Go-unsigned.ipa
+    - .codemagic-output/DSH-Go-P4-2.3.5.zip
     - .codemagic-output/sha256.txt
     - .codemagic-output/*.log
     - .codemagic-output/*guest-report.json

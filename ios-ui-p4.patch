@@ -1,0 +1,257 @@
+diff --git a/app/ios/Runner/EngineChannel.swift b/app/ios/Runner/EngineChannel.swift
+index 8afbb5a..009b2d4 100644
+--- a/app/ios/Runner/EngineChannel.swift
++++ b/app/ios/Runner/EngineChannel.swift
+@@ -787,15 +787,24 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
+           guard !pickingWorkspaceFolder else { throw EngineFailure("ios_workspace_busy", "文件选择器已打开。") }
+           pickingWorkspaceFolder = true
+           DispatchQueue.main.async { [self] in
+-            workspaceFolderPicker.pick { [self] url in
++            workspaceFolderPicker.pick(trace: { [self] stage in
++              queue.async { [self] in
++                _ = appendLog("[dsh-ios-workspace] picker=" + stage, stream: "system")
++              }
++            }) { [self] url in
+               queue.async { [self] in
+                 pickingWorkspaceFolder = false
+                 guard let url else { reply(nil); return }
+                 do {
+                   try requireWorkspaceFoldersStopped()
+                   try workspaceFolders.add(url)
++                  _ = appendLog("[dsh-ios-workspace] grant=saved", stream: "system")
+                   reply(nil)
+-                } catch { reply(flutterError(error)) }
++                } catch {
++                  let failure = flutterError(error)
++                  _ = appendLog("[dsh-ios-workspace] grant=failed " + failure.code, stream: "system")
++                  reply(failure)
++                }
+               }
+             }
+           }
+diff --git a/app/ios/Runner/IOSWorkspaceFolders.swift b/app/ios/Runner/IOSWorkspaceFolders.swift
+index 6328326..c3272a6 100644
+--- a/app/ios/Runner/IOSWorkspaceFolders.swift
++++ b/app/ios/Runner/IOSWorkspaceFolders.swift
+@@ -132,27 +132,54 @@ final class IOSWorkspaceFolders {
+ /// Main thread only; UIKit owns the directory selection, never a typed path.
+ final class IOSWorkspaceFolderPicker: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+   private var completion: ((URL?) -> Void)?
++  private var shownPicker: UIDocumentPickerViewController?
++  private var trace: ((String) -> Void)?
+ 
+-  func pick(_ done: @escaping (URL?) -> Void) {
++  func pick(trace: @escaping (String) -> Void, _ done: @escaping (URL?) -> Void) {
+     guard completion == nil, let presenter = topViewController(), presenter.viewIfLoaded?.window != nil else {
++      trace("presentation-unavailable")
+       done(nil)
+       return
+     }
+     completion = done
++    self.trace = trace
+     let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+     picker.allowsMultipleSelection = false
+     picker.delegate = self
+-    presenter.present(picker, animated: true)
++    shownPicker = picker
++    trace("presentation-requested")
++    presenter.present(picker, animated: true) { [weak self, weak picker] in
++      guard let self, let picker, self.shownPicker === picker else { return }
++      self.trace?("presented")
++    }
+     picker.presentationController?.delegate = self
+   }
+ 
+-  private func finish(_ url: URL?) {
++  private func finish(_ url: URL?, event: String) {
+     let done = completion
++    trace?(event)
+     completion = nil
++    shownPicker = nil
++    trace = nil
+     done?(url)
+   }
+ 
+-  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finish(urls.first) }
+-  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
+-  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish(nil) }
++  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
++    guard shownPicker === controller else { return }
++    finish(urls.first, event: urls.isEmpty ? "selected-empty" : "selected")
++    // Some providers return a selection while their view is still presented.
++    if controller.presentingViewController != nil && !controller.isBeingDismissed {
++      controller.dismiss(animated: true)
++    }
++  }
++
++  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
++    guard shownPicker === controller else { return }
++    finish(nil, event: "cancelled")
++  }
++
++  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
++    guard presentationController.presentedViewController === shownPicker else { return }
++    finish(nil, event: "dismissed")
++  }
+ }
+diff --git a/app/lib/ui/chat/widgets/plus_panel.dart b/app/lib/ui/chat/widgets/plus_panel.dart
+index ebf870e..e1f5f24 100644
+--- a/app/lib/ui/chat/widgets/plus_panel.dart
++++ b/app/lib/ui/chat/widgets/plus_panel.dart
+@@ -17,6 +17,7 @@
+ import 'dart:async';
+ 
+ import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../../../desktop/platform.dart';
+@@ -114,6 +115,11 @@ Future<PlusChoice?> showPlusPanel(
+   bool dsh = true,
+   String backend = 'dsh',
+ }) {
++  if (Theme.of(context).platform == TargetPlatform.iOS) {
++    // Do not let the composer regain the keyboard behind the native picker.
++    FocusManager.instance.primaryFocus?.unfocus();
++    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
++  }
+   return showAppSheet<PlusChoice>(
+     context,
+     isScrollControlled: true,
+diff --git a/app/lib/ui/shell/home_shell.dart b/app/lib/ui/shell/home_shell.dart
+index 33368fc..2a29bc3 100644
+--- a/app/lib/ui/shell/home_shell.dart
++++ b/app/lib/ui/shell/home_shell.dart
+@@ -156,8 +156,17 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
+     MediaQuery.sizeOf(context).width - 56,
+   );
+ 
+-  void _slideOpen(AnimationController side) {
++  void _dismissKeyboard() {
+     FocusManager.instance.primaryFocus?.unfocus();
++    // A native document picker can leave the iOS text input visible after
++    // Flutter's field has already lost focus.
++    if (ref.read(operatingSystemProvider) == 'ios') {
++      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
++    }
++  }
++
++  void _slideOpen(AnimationController side) {
++    _dismissKeyboard();
+     side.animateTo(1, curve: AppMotion.glide, duration: AppMotion.of(context, AppMotion.emphasized));
+   }
+ 
+@@ -208,7 +217,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
+ 
+   void _onDragStart(AnimationController side) {
+     side.stop();
+-    FocusManager.instance.primaryFocus?.unfocus();
++    _dismissKeyboard();
+   }
+ 
+   /// [opening]: pixels towards fully open.
+@@ -243,6 +252,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
+   }
+ 
+   void _openDestination(DrawerDestination destination) {
++    _dismissKeyboard();
+     final page = switch (destination) {
+       // The active host's DSH Web, as every other 网页版 entry opens it.
+       DrawerDestination.web => null,
+@@ -480,7 +490,14 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
+                               // No drawer to pull while the sidebar shows.
+                               behavior: HitTestBehavior.translucent,
+                               gestures: {if (!sidebar) ..._drawerGestures, if (quickPanelOn) ..._quickPanelGestures},
+-                              child: chat,
++                              child: ListenableBuilder(
++                                listenable: _openSignals,
++                                builder: (context, child) => ExcludeFocus(
++                                  excluding: _drawerOpen.value || _quickPanelOpen.value,
++                                  child: child!,
++                                ),
++                                child: chat,
++                              ),
+                             ),
+                             sidebar: SessionsDrawer(
+                               key: const ValueKey('persistent-sidebar'),
+diff --git a/app/pubspec.yaml b/app/pubspec.yaml
+index f83b038..14fe8cc 100644
+--- a/app/pubspec.yaml
++++ b/app/pubspec.yaml
+@@ -20,7 +20,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+ # dsh-go: only the version name is kept here. `+1` is a placeholder: the
+ # versionCode is the build minute, stamped by tooling/build-apk.sh (see
+ # docs/release.md「构建号」). Don't bump it by hand.
+-version: 2.3.4+1
++version: 2.3.5+1
+ 
+ environment:
+   sdk: ^3.13.4
+diff --git a/app/test/shell/home_shell_perf_test.dart b/app/test/shell/home_shell_perf_test.dart
+index f0ea431..147c61b 100644
+--- a/app/test/shell/home_shell_perf_test.dart
++++ b/app/test/shell/home_shell_perf_test.dart
+@@ -1,6 +1,7 @@
+ import 'package:dsh_app/desktop/platform.dart';
+ import 'package:dsh_app/l10n/l10n.dart';
+ import 'package:dsh_app/runtime/runtime_state.dart';
++import 'package:dsh_app/state/android_features.dart';
+ import 'package:dsh_app/state/sessions_state.dart';
+ import 'package:dsh_app/state/settings_state.dart';
+ import 'package:dsh_app/ui/shell/home_shell.dart';
+@@ -67,6 +68,55 @@ void main() {
+     expect(tester.takeException(), isNull);
+   });
+ 
++  testWidgets('iOS opening a drawer hides stale text input and blocks chat refocus', (tester) async {
++    usePhoneSurface(tester);
++    final focus = FocusNode();
++    final input = TextEditingController(text: 'draft');
++    addTearDown(focus.dispose);
++    addTearDown(input.dispose);
++    VoidCallback? openDrawer;
++    const fieldKey = ValueKey('chat-draft');
++
++    await tester.pumpWidget(
++      goldenApp(
++        home: HomeShell(
++          chatBuilder: (open) {
++            openDrawer = open;
++            return Center(child: TextField(key: fieldKey, focusNode: focus, controller: input));
++          },
++        ),
++        brightness: Brightness.light,
++        overrides: [
++          operatingSystemProvider.overrideWithValue('ios'),
++          localRuntimeProvider.overrideWith(
++            () => FakeRuntime(const LocalRuntimeState(loaded: true, status: runningStatus)),
++          ),
++          settingsProvider.overrideWith(() => FakeSettings(const AppSettings(loaded: true))),
++          sessionsProvider.overrideWith(() => FakeSessions(sampleSessions())),
++        ],
++      ),
++    );
++    await tester.pump();
++    await tester.tap(find.byKey(fieldKey));
++    await tester.pump();
++    expect(focus.hasFocus, isTrue);
++    expect(tester.testTextInput.isVisible, isTrue);
++
++    // Native presentation can temporarily remove focus before the keyboard goes away.
++    focus.unfocus();
++    await tester.pump();
++    // A text input hide must be sent even if the composer is no longer focused.
++    final previousHides = tester.testTextInput.log.where((call) => call.method == 'TextInput.hide').length;
++    openDrawer!();
++    await tester.pumpAndSettle();
++    expect(tester.testTextInput.log.where((call) => call.method == 'TextInput.hide').length, greaterThan(previousHides));
++    expect(tester.testTextInput.isVisible, isFalse);
++    focus.requestFocus();
++    await tester.pump();
++    expect(focus.hasFocus, isFalse);
++    expect(input.text, 'draft');
++  });
++
+   testWidgets('HomeShell toggling AppMotion.fluid preserves chat child State identity', (tester) async {
+     usePhoneSurface(tester);
+     var inits = 0;
